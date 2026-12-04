@@ -1550,6 +1550,17 @@ function cleanFingerprint(fp){
   return out;
 }
 
+// The on/off setting is re-read from config.json each time a page asks, so
+// switching it in the menu or Web UI applies from the next page load, with no
+// restart. (Falls back to the value read at startup if the file can't be read.)
+function scanAssistOn(){
+  try{
+    return JSON.parse(fs.readFileSync(CONFIG_FILE,'utf8')).enableScanAssist!==false;
+  }catch(e){
+    return enableScanAssist;
+  }
+}
+
 function scanUnlocked(event){
   if(!isSiteView(event.sender)||isLockedOut)return false;
   if(!wifiGate())return true;
@@ -1560,7 +1571,7 @@ ipcMain.handle('scanfield-get',(event)=>{
   if(!isSiteView(event.sender))return{enabled:false};
   const host=scanHostOf(event.sender);
   const rec=host?readScanFields().sites[host]:null;
-  return{enabled:enableScanAssist,siteOff:!!(rec&&rec.off),fingerprint:(rec&&rec.fingerprint)||null};
+  return{enabled:scanAssistOn(),siteOff:!!(rec&&rec.off),fingerprint:(rec&&rec.fingerprint)||null};
 });
 
 ipcMain.handle('scanfield-auth',(event,req)=>{
@@ -2090,7 +2101,8 @@ async function createWindow(){
     console.error('[WIFI] Could not register Ctrl+Alt+Super+W');
   }
   // Scanner assist: choose the box a barcode scanner types into (PIN-gated).
-  if(enableScanAssist&&!globalShortcut.register('Control+Alt+Super+S',startScanFieldPick)){
+  // (Always registered: when scanner assist is off the page just says so.)
+  if(!globalShortcut.register('Control+Alt+Super+S',startScanFieldPick)){
     console.error('[SCAN] Could not register Ctrl+Alt+Super+S');
   }
   globalShortcut.register('Control+K',()=>{

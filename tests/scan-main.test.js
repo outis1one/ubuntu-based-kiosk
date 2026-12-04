@@ -162,13 +162,16 @@ check('repeated wrong codes are slowed down (same limiter as the WiFi screen)', 
   assert.ok(right.waitSeconds > 0);
 });
 
-check('config.json can switch scanner assist off', async () => {
+check('config.json switches scanner assist off and on with no restart', async () => {
+  // No loadConfig() between the writes: the setting is re-read on every request.
   fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify({ tabs: [], enableScanAssist: false }));
-  t.loadConfig();
   assert.strictEqual((await call('scanfield-get', books)).enabled, false);
   fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify({ tabs: [] }));
-  t.loadConfig();
   assert.strictEqual((await call('scanfield-get', books)).enabled, true);   // on unless turned off
+  fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify({ tabs: [], enableScanAssist: true }));
+  assert.strictEqual((await call('scanfield-get', books)).enabled, true);
+  fs.writeFileSync(path.join(T, 'config.json'), '{not json');
+  assert.strictEqual((await call('scanfield-get', books)).enabled, true);   // unreadable: keeps the startup value
 });
 
 (async () => {

@@ -208,20 +208,21 @@ load_existing_config() {
     SWIPE_MODE=$(sudo -u "$KIOSK_USER" jq -r '.swipeMode // "dual"' "$CONFIG_PATH" 2>/dev/null || echo "dual")
 
     local pause_btn keyboard_btn nav_btn history_btn scan_assist password_enabled boot_password
-    pause_btn=$(sudo -u "$KIOSK_USER" jq -r '.enablePauseButton // true' "$CONFIG_PATH" 2>/dev/null)
+    # Default-on toggles use `if .x == false`, never `.x // true`: jq's // also
+    # replaces a saved false, so an "off" would read back as on and the next
+    # save of any setting would silently turn it on again.
+    pause_btn=$(sudo -u "$KIOSK_USER" jq -r 'if .enablePauseButton == false then "false" else "true" end' "$CONFIG_PATH" 2>/dev/null)
     [[ "$pause_btn" == "true" ]] && ENABLE_PAUSE_BUTTON="true" || ENABLE_PAUSE_BUTTON="false"
 
-    keyboard_btn=$(sudo -u "$KIOSK_USER" jq -r '.enableKeyboardButton // true' "$CONFIG_PATH" 2>/dev/null)
+    keyboard_btn=$(sudo -u "$KIOSK_USER" jq -r 'if .enableKeyboardButton == false then "false" else "true" end' "$CONFIG_PATH" 2>/dev/null)
     [[ "$keyboard_btn" == "true" ]] && ENABLE_KEYBOARD_BUTTON="true" || ENABLE_KEYBOARD_BUTTON="false"
 
-    nav_btn=$(sudo -u "$KIOSK_USER" jq -r '.enableNavButton // true' "$CONFIG_PATH" 2>/dev/null)
+    nav_btn=$(sudo -u "$KIOSK_USER" jq -r 'if .enableNavButton == false then "false" else "true" end' "$CONFIG_PATH" 2>/dev/null)
     [[ "$nav_btn" == "true" ]] && ENABLE_NAV_BUTTON="true" || ENABLE_NAV_BUTTON="false"
 
     history_btn=$(sudo -u "$KIOSK_USER" jq -r '.enableHistoryButtons // false' "$CONFIG_PATH" 2>/dev/null)
     [[ "$history_btn" == "true" ]] && ENABLE_HISTORY_BUTTONS="true" || ENABLE_HISTORY_BUTTONS="false"
 
-    # Not `.x // true` like the toggles above: jq's // also replaces a saved
-    # false, which would turn this back on every time the menu loads.
     scan_assist=$(sudo -u "$KIOSK_USER" jq -r 'if .enableScanAssist == false then "false" else "true" end' "$CONFIG_PATH" 2>/dev/null)
     [[ "$scan_assist" == "false" ]] && ENABLE_SCAN_ASSIST="false" || ENABLE_SCAN_ASSIST="true"
 

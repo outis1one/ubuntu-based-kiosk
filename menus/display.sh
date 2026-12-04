@@ -184,5 +184,4 @@ action_toggle_scan_assist() {
         log_info "Choose the box a scan types into on the kiosk: Ctrl+Alt+Super+S, or the navigation menu."
     fi
     save_config
-    log_info "Restart the kiosk app (Power menu -> Reload App) to apply."
 }
