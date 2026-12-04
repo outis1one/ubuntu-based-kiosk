@@ -756,9 +756,6 @@
       const layer = mount(mk('div', 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483000;cursor:crosshair;pointer-events:auto;'));
       layer.addEventListener('pointermove', function (e) {
         place(fieldAt(e.clientX, e.clientY).el);
-        // The mouse is over the bar: move it out of the way.
-        const br = bar.getBoundingClientRect();
-        if (e.clientY >= br.top - 8 && e.clientY <= br.bottom + 8) flipBar(bar);
       });
       layer.addEventListener('click', function (e) {
         e.preventDefault(); e.stopPropagation();
