@@ -1503,14 +1503,18 @@ ipcMain.handle('wifi-request',async(event,req)=>{
 // so when no text box has focus the page-side module finds one and focuses it.
 // Which box to use is picked on screen (Ctrl+Alt+Super+S, or "Set scan field"
 // in the navigation menu) and saved here per site address, in
-// scan-fields.json next to config.json: {"sites":{"<host>":{"fingerprint":
-// {...}} or {"off":true}}}. Kept apart from config.json because the admin
+// scan-fields.json next to config.json: {"sites":{"<host>":{"fingerprints":
+// [{...}, ...],"off":false}}} - a site can have several saved boxes (say one
+// per page) and the page picks the one that fits. (Older files kept a single
+// "fingerprint" per site; it is read as a list of one.) Kept apart from
+// config.json because the admin
 // menus rewrite that file. Changing it is gated by the same code as the WiFi
 // screen (wifiGate), with the same wrong-code slowdown; once the code is
 // right the picker stays unlocked for 3 minutes.
 const SCAN_FIELDS_FILE=path.join(__dirname,'scan-fields.json');
 const SCAN_AUTH_MS=3*60000;
 const SCAN_MAX_SITES=200;
+const SCAN_MAX_BOXES=8;
 const SCAN_FP_STRINGS=['type','id','name','placeholder','aria','label','autocomplete','formAction','heading'];
 const scanAuthUntil=new Map(); // webContents id -> time the unlock lapses
 
@@ -1561,6 +1565,21 @@ function scanAssistOn(){
   }
 }
 
+// A site's saved record as {fingerprints:[...], off:bool}, whichever layout
+// the file was written in.
+function scanRecord(rec){
+  const out={fingerprints:[],off:false};
+  if(!rec||typeof rec!=='object')return out;
+  out.off=rec.off===true;
+  const list=Array.isArray(rec.fingerprints)?rec.fingerprints:(rec.fingerprint?[rec.fingerprint]:[]);
+  for(const fp of list){
+    const clean=cleanFingerprint(fp);
+    if(clean)out.fingerprints.push(clean);
+  }
+  out.fingerprints=out.fingerprints.slice(-SCAN_MAX_BOXES);
+  return out;
+}
+
 function scanUnlocked(event){
   if(!isSiteView(event.sender)||isLockedOut)return false;
   if(!wifiGate())return true;
@@ -1570,8 +1589,8 @@ function scanUnlocked(event){
 ipcMain.handle('scanfield-get',(event)=>{
   if(!isSiteView(event.sender))return{enabled:false};
   const host=scanHostOf(event.sender);
-  const rec=host?readScanFields().sites[host]:null;
-  return{enabled:scanAssistOn(),siteOff:!!(rec&&rec.off),fingerprint:(rec&&rec.fingerprint)||null};
+  const rec=scanRecord(host?readScanFields().sites[host]:null);
+  return{enabled:scanAssistOn(),siteOff:rec.off,fingerprints:rec.fingerprints};
 });
 
 ipcMain.handle('scanfield-auth',(event,req)=>{
@@ -1589,22 +1608,31 @@ ipcMain.handle('scanfield-auth',(event,req)=>{
   return{ok:false,needsCode:true,codeType:gate.codeType,error:result.error,waitSeconds:result.waitSeconds||0};
 });
 
+// req: {fingerprints:[...]} replaces the site's list of boxes (an empty list
+// is fine), {off:true|false} turns scanning off/on for the site. Both may be
+// given; saving at least one box also turns scanning back on unless `off` says
+// otherwise.
 ipcMain.handle('scanfield-save',(event,req)=>{
   if(!scanUnlocked(event))return{ok:false,error:'Not allowed'};
   const host=scanHostOf(event.sender);
   if(!host)return{ok:false,error:'This page has no address to save it under'};
+  if(!req||typeof req!=='object')return{ok:false,error:'Nothing to save'};
   try{
     const data=readScanFields();
     if(!data.sites[host]&&Object.keys(data.sites).length>=SCAN_MAX_SITES)return{ok:false,error:'Too many sites saved'};
-    if(req&&req.off===true){
-      data.sites[host]={off:true,savedAt:Date.now()};
-    }else{
-      const fp=cleanFingerprint(req&&req.fingerprint);
-      if(!fp)return{ok:false,error:'That box could not be described'};
-      data.sites[host]={fingerprint:fp,savedAt:Date.now()};
+    const rec=scanRecord(data.sites[host]);
+    if(req.fingerprints!==undefined){
+      if(!Array.isArray(req.fingerprints)||req.fingerprints.length>SCAN_MAX_BOXES)return{ok:false,error:'Bad list of boxes'};
+      const list=req.fingerprints.map(cleanFingerprint);
+      if(list.some(fp=>!fp))return{ok:false,error:'That box could not be described'};
+      rec.fingerprints=list;
+      if(list.length)rec.off=false;
     }
+    if(req.off===true||req.off===false)rec.off=req.off;
+    if(!rec.fingerprints.length&&!rec.off)delete data.sites[host];
+    else data.sites[host]={fingerprints:rec.fingerprints,off:rec.off,savedAt:Date.now()};
     writeScanFields(data);
-    console.log('[SCAN] Saved for',host,req&&req.off===true?'(off)':'');
+    console.log('[SCAN] Saved for',host,'-',rec.fingerprints.length,'box(es)',rec.off?'(off)':'');
     return{ok:true};
   }catch(e){
     console.error('[SCAN] Save failed:',e.message);

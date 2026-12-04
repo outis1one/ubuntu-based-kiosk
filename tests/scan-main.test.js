@@ -52,6 +52,8 @@ const call = (ch, wc, arg) => handlers[ch]({ sender: wc }, arg);
 const reset = () => { try { fs.unlinkSync(FIELDS); } catch (e) { /* none */ } };
 
 const FP = { kind: 'input', type: 'text', id: 'isbn', name: 'isbn', label: 'isbn', placeholder: 'scan an isbn', formAction: '/add', index: 1 };
+const FP2 = { kind: 'input', type: 'text', id: 'card', name: 'card', label: 'card', placeholder: 'scan a card', formAction: '/lend', index: 0 };
+const EMPTY = { enabled: true, siteOff: false, fingerprints: [] };
 
 let pass = 0, fail = 0;
 const tests = [];
@@ -61,17 +63,17 @@ check('only the kiosk\'s own site views may use the handlers', async () => {
   const stranger = site(99, 'http://books.example.test/');
   assert.deepStrictEqual(await call('scanfield-get', stranger), { enabled: false });
   assert.strictEqual((await call('scanfield-auth', stranger, {})).ok, false);
-  assert.strictEqual((await call('scanfield-save', stranger, { fingerprint: FP })).ok, false);
+  assert.strictEqual((await call('scanfield-save', stranger, { fingerprints: [FP] })).ok, false);
 });
 
-check('nothing saved: enabled, no fingerprint', async () => {
+check('nothing saved: enabled, no boxes', async () => {
   reset();
-  assert.deepStrictEqual(await call('scanfield-get', books), { enabled: true, siteOff: false, fingerprint: null });
+  assert.deepStrictEqual(await call('scanfield-get', books), EMPTY);
 });
 
 check('saving needs the code first (default hidden-sites PIN)', async () => {
   reset();
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: FP })).ok, false);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP] })).ok, false);
   assert.strictEqual(fs.existsSync(FIELDS), false);
   const ask = await call('scanfield-auth', books, {});
   assert.strictEqual(ask.ok, false);
@@ -80,66 +82,108 @@ check('saving needs the code first (default hidden-sites PIN)', async () => {
   const wrong = await call('scanfield-auth', books, { code: '0000' });
   assert.strictEqual(wrong.ok, false);
   assert.ok(wrong.error);
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: FP })).ok, false);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP] })).ok, false);
   assert.strictEqual((await call('scanfield-auth', books, { code: '1234' })).ok, true);
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: FP })).ok, true);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP] })).ok, true);
 });
 
 check('the unlock is per page, not shared with other sites', async () => {
   // `books` is unlocked from the test above; `other` is not.
-  assert.strictEqual((await call('scanfield-save', other, { fingerprint: FP })).ok, false);
+  assert.strictEqual((await call('scanfield-save', other, { fingerprints: [FP] })).ok, false);
 });
 
-check('saved fingerprint comes back for that site only', async () => {
+check('saved boxes come back for that site only', async () => {
   const got = await call('scanfield-get', books);
-  assert.strictEqual(got.fingerprint.id, 'isbn');
-  assert.strictEqual(got.fingerprint.index, 1);
-  assert.strictEqual((await call('scanfield-get', other)).fingerprint, null);
+  assert.strictEqual(got.fingerprints.length, 1);
+  assert.strictEqual(got.fingerprints[0].id, 'isbn');
+  assert.strictEqual(got.fingerprints[0].index, 1);
+  assert.deepStrictEqual(await call('scanfield-get', other), EMPTY);
   const onDisk = JSON.parse(fs.readFileSync(FIELDS, 'utf8'));
   assert.deepStrictEqual(Object.keys(onDisk.sites), ['books.example.test']);
 });
 
-check('only known, short fields are stored; a bad description is refused', async () => {
+check('a site can keep several boxes; saving replaces the whole list', async () => {
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP2, FP] })).ok, true);
+  assert.deepStrictEqual((await call('scanfield-get', books)).fingerprints.map(f => f.id), ['card', 'isbn']);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP2] })).ok, true);
+  assert.deepStrictEqual((await call('scanfield-get', books)).fingerprints.map(f => f.id), ['card']);
+});
+
+check('at most 8 boxes per site', async () => {
+  const nine = Array.from({ length: 9 }, (_, i) => Object.assign({}, FP, { id: 'box' + i }));
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: nine })).ok, false);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: nine.slice(0, 8) })).ok, true);
+  assert.strictEqual((await call('scanfield-get', books)).fingerprints.length, 8);
+});
+
+check('only known, short fields are stored; a bad description is refused (and changes nothing)', async () => {
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP] })).ok, true);
   const evil = Object.assign({}, FP, { name: 'x'.repeat(500), script: '<script>', index: 'abc', extra: { a: 1 } });
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: evil })).ok, true);
-  const fp = (await call('scanfield-get', books)).fingerprint;
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [evil] })).ok, true);
+  const fp = (await call('scanfield-get', books)).fingerprints[0];
   assert.strictEqual(fp.name.length, 120);
   assert.strictEqual(fp.script, undefined);
   assert.strictEqual(fp.extra, undefined);
   assert.strictEqual(fp.index, undefined);
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: { kind: 'select' } })).ok, false);
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: 'nope' })).ok, false);
-  assert.strictEqual((await call('scanfield-save', books, {})).ok, false);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP, { kind: 'select' }] })).ok, false);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: 'nope' })).ok, false);
+  assert.strictEqual((await call('scanfield-save', books, {})).ok, true);       // nothing asked: nothing changes
+  assert.strictEqual((await call('scanfield-save', books, null)).ok, false);
+  assert.strictEqual((await call('scanfield-get', books)).fingerprints.length, 1);   // the failed saves left it alone
 });
 
-check('"off for this site" is stored and read back; picking a box turns it on again', async () => {
+check('"off for this site" keeps the boxes; saving a box turns it back on; {off:false} does too', async () => {
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP2, FP] })).ok, true);
   assert.strictEqual((await call('scanfield-save', books, { off: true })).ok, true);
   let got = await call('scanfield-get', books);
   assert.strictEqual(got.siteOff, true);
-  assert.strictEqual(got.fingerprint, null);
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: FP })).ok, true);
-  got = await call('scanfield-get', books);
+  assert.strictEqual(got.fingerprints.length, 2);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP2, FP] })).ok, true);
+  assert.strictEqual((await call('scanfield-get', books)).siteOff, false);
+  await call('scanfield-save', books, { off: true });
+  assert.strictEqual((await call('scanfield-save', books, { off: false })).ok, true);
+  assert.strictEqual((await call('scanfield-get', books)).siteOff, false);
+});
+
+check('emptying the list (not off) removes the site from the file', async () => {
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [] })).ok, true);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(FIELDS, 'utf8')).sites, {});
+  assert.deepStrictEqual(await call('scanfield-get', books), EMPTY);
+});
+
+check('a file from the one-box version is read as a list of one', async () => {
+  fs.writeFileSync(FIELDS, JSON.stringify({ version: 1, sites: {
+    'books.example.test': { fingerprint: FP, savedAt: 1 },
+    'other.example.test': { off: true, savedAt: 1 }
+  } }));
+  const got = await call('scanfield-get', books);
+  assert.deepStrictEqual(got.fingerprints.map(f => f.id), ['isbn']);
   assert.strictEqual(got.siteOff, false);
-  assert.strictEqual(got.fingerprint.id, 'isbn');
+  assert.deepStrictEqual(await call('scanfield-get', other), { enabled: true, siteOff: true, fingerprints: [] });
+  // adding a second box upgrades the record
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP, FP2] })).ok, true);
+  const rec = JSON.parse(fs.readFileSync(FIELDS, 'utf8')).sites['books.example.test'];
+  assert.strictEqual(rec.fingerprints.length, 2);
+  assert.strictEqual(rec.fingerprint, undefined);
 });
 
 check('forget removes the site', async () => {
   assert.strictEqual((await call('scanfield-forget', books)).ok, true);
-  assert.strictEqual((await call('scanfield-get', books)).fingerprint, null);
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(FIELDS, 'utf8')).sites, {});
+  assert.deepStrictEqual(await call('scanfield-get', books), EMPTY);
+  assert.deepStrictEqual(Object.keys(JSON.parse(fs.readFileSync(FIELDS, 'utf8')).sites), ['other.example.test']);
 });
 
 check('a corrupt scan-fields.json is treated as empty, and saving repairs it', async () => {
   fs.writeFileSync(FIELDS, '{not json');
-  assert.deepStrictEqual(await call('scanfield-get', books), { enabled: true, siteOff: false, fingerprint: null });
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: FP })).ok, true);
-  assert.strictEqual(JSON.parse(fs.readFileSync(FIELDS, 'utf8')).sites['books.example.test'].fingerprint.id, 'isbn');
+  assert.deepStrictEqual(await call('scanfield-get', books), EMPTY);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP] })).ok, true);
+  assert.strictEqual(JSON.parse(fs.readFileSync(FIELDS, 'utf8')).sites['books.example.test'].fingerprints[0].id, 'isbn');
 });
 
 check('the screen being locked refuses everything', async () => {
   t.setLocked(true);
   assert.strictEqual((await call('scanfield-auth', books, { code: '1234' })).ok, false);
-  assert.strictEqual((await call('scanfield-save', books, { fingerprint: FP })).ok, false);
+  assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP] })).ok, false);
   t.setLocked(false);
 });
 
@@ -147,7 +191,7 @@ check('with no code set at all (hidden-sites PIN off) no code is asked', async (
   reset();
   fs.writeFileSync(path.join(T, '.jitsi-pin'), 'NOPIN\n');
   assert.strictEqual((await call('scanfield-auth', other, {})).ok, true);
-  assert.strictEqual((await call('scanfield-save', other, { fingerprint: FP })).ok, true);
+  assert.strictEqual((await call('scanfield-save', other, { fingerprints: [FP] })).ok, true);
   fs.unlinkSync(path.join(T, '.jitsi-pin'));
 });
 
