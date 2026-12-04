@@ -4,7 +4,7 @@ const {contextBridge,ipcRenderer}=require('electron');
 // the kiosk carries on without it.
 let scanField=null;
 try{scanField=require('./scan-field.js');}catch(e){console.error('[SCAN] scan-field.js not loaded:',e.message);}
-// Ctrl+Alt+Super+T in main.js asks the site on screen to open the box picker.
+// Ctrl+Alt+Super+F in main.js asks the site on screen to open the box picker.
 ipcRenderer.on('scanfield-start-pick',()=>{if(scanField)scanField.startPick();});
 
 console.log('════════════════════════════════════════════════════════════');

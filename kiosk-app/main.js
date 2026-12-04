@@ -113,7 +113,7 @@ function loadConfig(){
     }
     enablePasswordProtection=(config.enablePasswordProtection===true);
     lockoutPassword=config.lockoutPassword||"";
-    lockoutTimeout=(config.lockoutTimeout||0)*60000; // Convert minutes to ms
+    lockoutTimeout=(config.lockoutTimeout===undefined?10:(Number(config.lockoutTimeout)||0))*60000; // minutes -> ms; 10 when never set, 0 = never lock
     lockoutAtTime=config.lockoutAtTime||"";
     lockoutActiveStart=config.lockoutActiveStart||"";
     lockoutActiveEnd=config.lockoutActiveEnd||"";
@@ -159,6 +159,8 @@ function markActivity(){
 
   lastUserInteraction=now;
   userRecentlyActive=true;
+  // Typing, touching and scanning also keep the screen lock from kicking in.
+  if(enablePasswordProtection&&lockoutTimeout>0&&!isLockedOut)lockoutActivityTime=now;
 
   if(promptWindow&&!promptWindow.isDestroyed()){
     console.log('[ACTIVITY] Closing inactivity prompt');
@@ -1411,6 +1413,91 @@ function closeWifiWindow(){
   if(wifiWindow&&!wifiWindow.isDestroyed())wifiWindow.close();
 }
 
+// Lock timeout screen (Ctrl+Alt+Super+O): how long with no touch, key or scan
+// before the kiosk locks back to the PIN/password screen (0 = never). Same
+// unlock code as the WiFi screen. Saved to config.json "lockoutTimeout".
+let lockTimerWindow=null,lockTimerUnlocked=false,lockTimerIdle=null;
+
+function closeLockTimerWindow(){
+  if(lockTimerWindow&&!lockTimerWindow.isDestroyed())lockTimerWindow.close();
+}
+function resetLockTimerIdle(){
+  if(lockTimerIdle)clearTimeout(lockTimerIdle);
+  lockTimerIdle=setTimeout(closeLockTimerWindow,WIFI_IDLE_TIMEOUT);
+}
+function lockProtectionOn(){return enablePasswordProtection&&!!lockoutPassword;}
+
+function showLockTimerWindow(){
+  if(isLockedOut)return;
+  if(lockTimerWindow&&!lockTimerWindow.isDestroyed()){lockTimerWindow.focus();return;}
+  lockTimerUnlocked=!wifiGate();
+  let width=720,height=620;
+  if(mainWindow&&!mainWindow.isDestroyed()){
+    const[w,h]=mainWindow.getContentSize();
+    width=Math.min(width,w);
+    height=Math.min(height,h);
+  }
+  lockTimerWindow=new BrowserWindow({
+    width,height,frame:false,alwaysOnTop:true,parent:mainWindow,modal:true,
+    webPreferences:{nodeIntegration:true,contextIsolation:false}
+  });
+  lockTimerWindow.setMenu(null);
+  lockTimerWindow.loadFile(path.join(__dirname,'lock-timeout.html'));
+  lockTimerWindow.on('closed',()=>{
+    if(lockTimerIdle){clearTimeout(lockTimerIdle);lockTimerIdle=null;}
+    lockTimerWindow=null;
+    lockTimerUnlocked=false;
+  });
+  resetLockTimerIdle();
+}
+
+function saveLockTimeoutMinutes(minutes){
+  let cfg={};
+  try{cfg=JSON.parse(fs.readFileSync(CONFIG_FILE,'utf8'));}catch(e){return{ok:false,error:'Could not read the settings file'};}
+  cfg.lockoutTimeout=minutes;
+  const tmp=CONFIG_FILE+'.tmp-'+process.pid;
+  try{
+    fs.writeFileSync(tmp,JSON.stringify(cfg,null,2));
+    fs.renameSync(tmp,CONFIG_FILE);
+  }catch(e){
+    try{fs.unlinkSync(tmp);}catch(_){}
+    return{ok:false,error:'Could not save: '+e.message};
+  }
+  lockoutTimeout=minutes*60000;
+  lockoutActivityTime=Date.now();
+  console.log('[LOCKOUT] Timeout set from the kiosk:',minutes,'minutes');
+  return{ok:true,minutes};
+}
+
+ipcMain.handle('locktimer-request',(event,req)=>{
+  if(!lockTimerWindow||lockTimerWindow.isDestroyed()||event.sender!==lockTimerWindow.webContents){
+    return{ok:false,error:'Not allowed'};
+  }
+  resetLockTimerIdle();
+  const action=req&&req.action;
+  if(action==='touch')return{ok:true};
+  if(action==='close'){closeLockTimerWindow();return{ok:true};}
+  if(action==='needs-pin'){
+    const gate=wifiGate();
+    return{ok:true,needsPin:!lockTimerUnlocked,codeType:gate?gate.codeType:'pin'};
+  }
+  if(action==='unlock'){
+    if(lockTimerUnlocked)return{ok:true};
+    const result=checkWifiCode(req.pin);
+    if(result.ok)lockTimerUnlocked=true;
+    return result;
+  }
+  if(!lockTimerUnlocked)return{ok:false,error:'Enter the PIN first'};
+  if(action==='get')return{ok:true,enabled:lockProtectionOn(),minutes:Math.round(lockoutTimeout/60000)};
+  if(action==='set'){
+    if(!lockProtectionOn())return{ok:false,error:'The lock screen is not turned on'};
+    const m=req.minutes;
+    if(typeof m!=='number'||!Number.isInteger(m)||m<0||m>1440)return{ok:false,error:'Not a valid time'};
+    return saveLockTimeoutMinutes(m);
+  }
+  return{ok:false,error:'Unknown request'};
+});
+
 function showWifiWindow(){
   if(isLockedOut)return;
   if(wifiWindow&&!wifiWindow.isDestroyed()){
@@ -1501,7 +1588,7 @@ ipcMain.handle('wifi-request',async(event,req)=>{
 
 // Scanner assist (see scan-field.js): a barcode scanner types like a keyboard,
 // so when no text box has focus the page-side module finds one and focuses it.
-// Which box to use is picked on screen (Ctrl+Alt+Super+T, or "Set scan field"
+// Which box to use is picked on screen (Ctrl+Alt+Super+F, or "Set scan field"
 // in the navigation menu) and saved here per site address, in
 // scan-fields.json next to config.json: {"sites":{"<host>":{"fingerprints":
 // [{...}, ...],"off":false}}} - a site can have several saved boxes (say one
@@ -1666,15 +1753,17 @@ ipcMain.handle('scanfield-forget',(event)=>{
   }
 });
 
-// Ctrl+Alt+Super+T: open the box picker on the site that's on screen.
-function startScanFieldPick(){
+// Ctrl+Alt+Super+F: open the box picker on the site that's on screen.
+function sendToScanSite(channel){
   if(historyBlocked())return;
   const view=showingHidden?hiddenViews[currentHiddenIndex]:views[currentIndex];
-  if(view&&view.webContents&&!view.webContents.isDestroyed())view.webContents.send('scanfield-start-pick');
+  if(view&&view.webContents&&!view.webContents.isDestroyed())view.webContents.send(channel);
 }
+function startScanFieldPick(){sendToScanSite('scanfield-start-pick');}
 
 function forceReturnToTabs(){
   closeWifiWindow();
+  closeLockTimerWindow();
   if(pinWindow&&!pinWindow.isDestroyed()){
     pinWindow.close();
     pinWindow=null;
@@ -2140,8 +2229,12 @@ async function createWindow(){
   }
   // Scanner assist: choose the box a barcode scanner types into (PIN-gated).
   // (Always registered: when scanner assist is off the page just says so.)
-  if(!globalShortcut.register('Control+Alt+Super+T',startScanFieldPick)){
-    console.error('[SCAN] Could not register Ctrl+Alt+Super+T');
+  if(!globalShortcut.register('Control+Alt+Super+F',startScanFieldPick)){
+    console.error('[SCAN] Could not register Ctrl+Alt+Super+F');
+  }
+  // Screen lock timeout (code-gated, like the WiFi screen).
+  if(!globalShortcut.register('Control+Alt+Super+O',showLockTimerWindow)){
+    console.error('[LOCKOUT] Could not register Ctrl+Alt+Super+O');
   }
   globalShortcut.register('Control+K',()=>{
     if(htmlKeyboardWindow&&!htmlKeyboardWindow.isDestroyed()){

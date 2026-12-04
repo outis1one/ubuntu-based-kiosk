@@ -25,13 +25,17 @@ process.on('exit', () => { try { fs.rmSync(T, { recursive: true, force: true });
 // reach its module-level state.
 for (const f of fs.readdirSync(APP)) if (f.endsWith('.js')) fs.copyFileSync(path.join(APP, f), path.join(T, f));
 fs.appendFileSync(path.join(T, 'main.js'),
-  '\nmodule.exports.__t={views,hiddenViews,loadConfig,setLocked(v){isLockedOut=v;}};\n');
+  '\nmodule.exports.__t={views,hiddenViews,loadConfig,setLocked(v){isLockedOut=v;},\n  setProtection(on,pw){enablePasswordProtection=on;lockoutPassword=pw;},showLockTimerWindow,markActivity,\n  get lockoutTimeout(){return lockoutTimeout;},get lockoutActivityTime(){return lockoutActivityTime;},set lockoutActivityTime(v){lockoutActivityTime=v;}};\n');
 
 const handlers = {};
 const noop = () => {};
 const electron = {
   app: { requestSingleInstanceLock: () => true, on: noop, quit: noop, relaunch: noop },
-  BrowserWindow: class { static getAllWindows() { return []; } },
+  BrowserWindow: class {
+    static getAllWindows() { return []; }
+    constructor() { this.webContents = { id: 99 }; this.gone = false; electron.BrowserWindow.last = this; }
+    setMenu() {} loadFile() {} on() {} focus() {} isDestroyed() { return this.gone; } close() { this.gone = true; }
+  },
   BrowserView: class {},
   globalShortcut: { register: () => true, unregisterAll: noop },
   ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on: noop, once: noop },
@@ -159,6 +163,58 @@ check('the picker idle time comes from config.json (default 10, kept within 1-12
   set('abc'); assert.strictEqual(await mins(), 10);
   set(9999); assert.strictEqual(await mins(), 120);
   set(); assert.strictEqual(await mins(), 10);
+});
+
+// ---- the screen lock timeout (Ctrl+Alt+Super+O) ----
+check('typing, touching and scanning count as activity for the screen lock', async () => {
+  fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify({ tabs: [], enablePasswordProtection: true, lockoutPassword: 'x', lockoutTimeout: 5 }));
+  t.loadConfig();
+  assert.strictEqual(t.lockoutTimeout, 5 * 60000);
+  t.lockoutActivityTime = 1;
+  t.markActivity();
+  assert.ok(t.lockoutActivityTime > 1000, 'activity resets the lock timer');
+});
+
+check('the lock timeout is 10 minutes when never set, and 0 means never', async () => {
+  fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify({ tabs: [] }));
+  t.loadConfig(); assert.strictEqual(t.lockoutTimeout, 10 * 60000);
+  fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify({ tabs: [], lockoutTimeout: 0 }));
+  t.loadConfig(); assert.strictEqual(t.lockoutTimeout, 0);
+});
+
+check('the lock timeout screen: gated by the code, saves minutes (0 = never), keeps other settings', async () => {
+  fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify({ tabs: [], keep: 'me', enablePasswordProtection: true, lockoutPassword: 'x', lockoutTimeout: 5 }));
+  t.loadConfig();
+  t.setProtection(true, require('crypto').createHash('sha256').update('4321').digest('hex'));
+  const req = (action, extra) => handlers['locktimer-request']({ sender: electron.BrowserWindow.last ? electron.BrowserWindow.last.webContents : {} }, Object.assign({ action }, extra));
+  assert.strictEqual((await req('get')).ok, false);                      // no window open yet
+  t.showLockTimerWindow();
+  assert.strictEqual((await req('needs-pin')).needsPin, true);
+  assert.strictEqual((await req('get')).ok, false);                      // still locked
+  assert.strictEqual((await req('set', { minutes: 1 })).ok, false);
+  assert.strictEqual((await req('unlock', { pin: '0000' })).ok, false);
+  assert.strictEqual((await req('unlock', { pin: '4321' })).ok, true);
+  assert.deepStrictEqual(await req('get'), { ok: true, enabled: true, minutes: 5 });
+  assert.strictEqual((await req('set', { minutes: 30 })).ok, true);
+  assert.strictEqual(t.lockoutTimeout, 30 * 60000);
+  assert.strictEqual((await req('set', { minutes: 0 })).minutes, 0);
+  const saved = JSON.parse(fs.readFileSync(path.join(T, 'config.json'), 'utf8'));
+  assert.strictEqual(saved.lockoutTimeout, 0);
+  assert.strictEqual(saved.keep, 'me');
+  for (const bad of [-1, 1.5, 'x', 99999, null]) assert.strictEqual((await req('set', { minutes: bad })).ok, false);
+  await req('close');
+  assert.strictEqual((await req('get')).ok, false);                      // closed: refused again
+});
+
+check('with the lock screen off the timeout screen says so and saves nothing', async () => {
+  t.setProtection(false, '');
+  t.showLockTimerWindow();
+  const req = (action, extra) => handlers['locktimer-request']({ sender: electron.BrowserWindow.last ? electron.BrowserWindow.last.webContents : {} }, Object.assign({ action }, extra));
+  if ((await req('needs-pin')).needsPin) assert.strictEqual((await req('unlock', { pin: '1234' })).ok, true);   // the hidden-sites PIN guards it
+  const g = await req('get');
+  assert.strictEqual(g.enabled, false);
+  assert.strictEqual((await req('set', { minutes: 5 })).ok, false);
+  await req('close');
 });
 
 check('a file from the one-box version is read as a list of one', async () => {

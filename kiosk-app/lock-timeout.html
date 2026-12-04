@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Screen lock timeout</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #2c3e50;
+      color: #ecf0f1; height: 100vh; overflow-y: auto; padding: 24px; }
+    h2 { text-align: center; margin-bottom: 16px; font-size: 26px; }
+    .hidden { display: none !important; }
+    label { display: block; margin: 14px 0 6px; font-size: 16px; color: #bdc3c7; }
+    input { width: 100%; padding: 14px; font-size: 20px; border: 2px solid #34495e; border-radius: 10px;
+      background: #34495e; color: #ecf0f1; outline: none; }
+    input:focus { border-color: #3498db; }
+    button { padding: 14px 20px; font-size: 18px; border: none; border-radius: 10px; font-weight: bold;
+      cursor: pointer; color: #fff; background: #34495e; }
+    button:disabled { opacity: .5; cursor: default; }
+    .primary { background: #27ae60; }
+    .close { background: #e74c3c; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
+    .choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+    .choices button.on { background: #2980b9; outline: 3px solid #ecf0f1; }
+    #current { text-align: center; font-size: 18px; margin-bottom: 8px; }
+    #message { margin-top: 16px; font-size: 17px; font-weight: bold; text-align: center; min-height: 24px; }
+    #message.error { color: #e74c3c; }
+    #message.ok { color: #2ecc71; }
+    .hint { text-align: center; font-size: 13px; color: #95a5a6; margin-top: 18px; }
+  </style>
+</head>
+<body>
+  <h2>🔒 Screen lock timeout</h2>
+
+  <div id="pin-step" class="hidden">
+    <label for="pin" id="pin-label">Enter the PIN</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off">
+    <div class="actions">
+      <button class="primary" id="pin-ok">✓ OK</button>
+      <button class="close" data-close>✗ Close</button>
+    </div>
+  </div>
+
+  <div id="set-step" class="hidden">
+    <div id="current"></div>
+    <label style="text-align:center">Lock back to the PIN / password screen after this long with no touch, key or scan:</label>
+    <div class="choices" id="choices"></div>
+    <div class="actions" style="grid-template-columns: 1fr">
+      <button class="close" data-close>✗ Close</button>
+    </div>
+  </div>
+
+  <div id="off-step" class="hidden">
+    <p style="text-align:center;font-size:18px;line-height:1.5">The lock screen is not turned on, so there is no timeout to set.
+      Turn on password protection in the admin menu (or the Web UI) first.</p>
+    <div class="actions" style="grid-template-columns: 1fr"><button class="close" data-close>✗ Close</button></div>
+  </div>
+
+  <div id="message"></div>
+  <div class="hint">Esc closes this screen. Closes by itself after 5 minutes untouched.</div>
+
+  <script>
+    const {ipcRenderer} = require('electron');
+    const $ = id => document.getElementById(id);
+    const CHOICES = [[1, '1 min'], [5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 hour'], [0, 'Never lock']];
+
+    function request(action, extra) {
+      return ipcRenderer.invoke('locktimer-request', Object.assign({action}, extra || {}))
+        .catch(e => ({ok: false, error: String(e && e.message || e)}));
+    }
+    function message(text, kind) { const m = $('message'); m.textContent = text || ''; m.className = kind || ''; }
+    function show(step) { for (const id of ['pin-step', 'set-step', 'off-step']) $(id).classList.toggle('hidden', id !== step); }
+    function minutesText(m) { return m === 0 ? 'never (the screen stays unlocked)' : m + (m === 1 ? ' minute' : ' minutes'); }
+
+    function drawChoices(current) {
+      $('current').textContent = 'Locks after: ' + minutesText(current);
+      const box = $('choices');
+      box.textContent = '';
+      for (const [m, label] of CHOICES) {
+        const b = document.createElement('button');
+        b.textContent = label;
+        if (m === current) b.className = 'on';
+        b.addEventListener('click', async () => {
+          const r = await request('set', {minutes: m});
+          if (r.ok) { drawChoices(r.minutes); message('Saved: ' + minutesText(r.minutes), 'ok'); }
+          else message(r.error || 'Could not save', 'error');
+        });
+        box.appendChild(b);
+      }
+    }
+
+    async function enter() {
+      const g = await request('get');
+      if (!g.ok) { message(g.error || 'Not allowed', 'error'); return; }
+      if (!g.enabled) { show('off-step'); return; }
+      show('set-step');
+      drawChoices(g.minutes);
+    }
+
+    async function start() {
+      const s = await request('needs-pin');
+      if (s.needsPin) {
+        $('pin-label').textContent = s.codeType === 'password' ? 'Enter the password' : 'Enter the PIN';
+        $('pin').type = 'password';
+        $('pin').inputMode = s.codeType === 'password' ? 'text' : 'numeric';
+        show('pin-step');
+        $('pin').focus();
+      } else enter();
+    }
+    async function submitPin() {
+      const r = await request('unlock', {pin: $('pin').value});
+      $('pin').value = '';
+      if (r.ok) { message(''); enter(); } else message(r.error || 'Not allowed', 'error');
+    }
+    $('pin-ok').addEventListener('click', submitPin);
+    $('pin').addEventListener('keydown', e => { if (e.key === 'Enter') submitPin(); });
+    for (const b of document.querySelectorAll('[data-close]')) b.addEventListener('click', () => request('close'));
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') request('close'); });
+    document.addEventListener('pointerdown', () => request('touch'));
+    start();
+  </script>
+</body>
+</html>

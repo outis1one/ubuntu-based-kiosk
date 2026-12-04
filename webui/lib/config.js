@@ -45,7 +45,7 @@ const SCALAR_DEFAULTS = {
     enableScanAssist: true,
     historyButtonsOpacity: 50,
     enablePasswordProtection: false,
-    lockoutTimeout: 0,
+    lockoutTimeout: 10,
     lockoutAtTime: '',
     requirePasswordOnBoot: false,
     // 'password' or 'pin' (4-8 digits, entered on the lock screen's
