@@ -9,12 +9,14 @@
 // into it natively, so the page sees ordinary trusted key events.
 //
 // Which box? In order:
-//   1. the one saved for this site (see "fingerprint" below),
+//   1. a box saved for this site (see "fingerprint" below). A site can have
+//      several - e.g. a different box on each page - and the one that fits the
+//      page on screen wins,
 //   2. otherwise a guess: autofocus, the last box the user touched, a box
 //      that looks like a scan/barcode/ISBN/search box, else the first box.
-// If a box was saved but can no longer be found (the site changed), the scan
-// still goes into the guess - without pressing Enter - and a "pick the field
-// again" prompt is shown.
+// If boxes were saved but none can be found on this page (the site changed, or
+// it is a page you haven't picked a box for), the scan still goes into the
+// guess - without pressing Enter - and a "pick the box again" prompt is shown.
 //
 // Picking a box is done on screen (startPick): tap the box, scan once to test
 // it, save. It is gated by the kiosk's unlock code in main.js.
@@ -45,6 +47,7 @@
   const MATCH_CLEAR = 0.85;   // ...unless this high, it must also beat the runner-up
   const MATCH_MARGIN = 0.1;   // by this much
   const BLOCK_ENTER_MS = 1500;
+  const MAX_BOXES = 8;        // saved boxes per site
   const UI_IDLE_MS = 120000;  // the picker closes itself after 2 idle minutes
 
   const WEIGHTS = {
@@ -54,13 +57,11 @@
   const TEXT_KEYS = ['label', 'aria', 'placeholder', 'heading'];
   const KEYWORDS = /scan|barcode|bar code|isbn|upc|sku|code|search/i;
 
-  // Boxes a scan can fill (never password boxes).
-  const FIELD_SELECTOR = [
-    'input:not([type])', 'input[type="text"]', 'input[type="search"]',
-    'input[type="number"]', 'input[type="tel"]', 'input[type="url"]',
-    'input[type="email"]', 'textarea',
-    '[contenteditable=""]', '[contenteditable="true"]'
-  ].join(',');
+  // Elements worth a closer look as a box a scan can fill (isFieldKind decides).
+  // Not a list of `input[type=...]`: an input's type PROPERTY reads an unknown
+  // or custom type="..." as plain text, which is how the browser treats it too.
+  const FIELD_CANDIDATES = 'input,textarea,[contenteditable],[role="textbox"],[role="searchbox"]';
+  const TEXT_INPUT_TYPES = ['text', 'search', 'number', 'tel', 'url', 'email'];   // never password
   // Anything the user could be typing into already: a scan must not steal these.
   const TYPING_TYPES = ['text', 'search', 'number', 'tel', 'url', 'email', 'password',
     'date', 'datetime-local', 'month', 'time', 'week'];
@@ -136,6 +137,29 @@
     return ok ? { item: best.item, ratio: best.ratio } : null;
   }
 
+  // The saved boxes with one more: a box that is the same as one already saved
+  // replaces it (re-picking updates it), anything else is added. Oldest dropped
+  // past MAX_BOXES.
+  function addFingerprint(list, fp) {
+    const kept = (list || []).filter(function (e) { return scoreFingerprint(e, fp).ratio < MATCH_CLEAR; });
+    kept.push(fp);
+    return kept.slice(-MAX_BOXES);
+  }
+
+  // The best match among several saved fingerprints. When two fit about equally
+  // the one saved later wins.
+  function bestAcross(fps, items) {
+    let best = null;
+    (fps || []).forEach(function (fp, i) {
+      const m = bestMatch(fp, items);
+      if (!m) return;
+      if (!best || m.ratio > best.ratio + 0.05 || (Math.abs(m.ratio - best.ratio) <= 0.05 && i > best.index)) {
+        best = { item: m.item, ratio: m.ratio, index: i };
+      }
+    });
+    return best;
+  }
+
   // Tells a scanner from a person by timing alone. Feed it every printable key
   // that arrives while no text box has focus.
   //   'pass'   - not (yet) a scan: let the key through untouched
@@ -187,7 +211,7 @@
     if (!el || !el.tagName) return false;
     const tag = el.tagName.toLowerCase();
     if (tag === 'textarea' || tag === 'select') return true;
-    if (tag === 'input') return TYPING_TYPES.indexOf((el.getAttribute('type') || 'text').toLowerCase()) >= 0;
+    if (tag === 'input') return TYPING_TYPES.indexOf(el.type || 'text') >= 0;
     return !!el.isContentEditable;
   }
 
@@ -204,8 +228,19 @@
       !inOurUi(el) && visible(el);
   }
 
+  // Is this a text box a scan could be typed into (ignoring whether it is
+  // visible/enabled)? Password boxes and non-text inputs are not.
+  function isFieldKind(el) {
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'textarea') return true;
+    if (tag === 'input') return TEXT_INPUT_TYPES.indexOf(el.type) >= 0;
+    // A div etc. is only a box if the page made it editable (plaintext-only too).
+    return !!(el.isContentEditable && el.hasAttribute('contenteditable'));
+  }
+
   function isCandidate(el) {
-    return !!(el && el.matches && el.matches(FIELD_SELECTOR) && usable(el));
+    return !!(el && el.matches && el.matches(FIELD_CANDIDATES) && isFieldKind(el) && usable(el));
   }
 
   // The boxes on the page, in document order. A modal dialog hides the rest of
@@ -214,12 +249,12 @@
   function collect(doc) {
     let scope = doc;
     try { scope = doc.querySelector('dialog:modal') || doc; } catch (e) { scope = doc; }
-    let list = Array.prototype.filter.call(scope.querySelectorAll(FIELD_SELECTOR), usable);
+    let list = Array.prototype.filter.call(scope.querySelectorAll(FIELD_CANDIDATES), isCandidate);
     if (!list.length) {
       const walk = function (r) {
         r.querySelectorAll('*').forEach(function (n) {
           if (!n.shadowRoot) return;
-          n.shadowRoot.querySelectorAll(FIELD_SELECTOR).forEach(function (f) { if (usable(f)) list.push(f); });
+          n.shadowRoot.querySelectorAll(FIELD_CANDIDATES).forEach(function (f) { if (isCandidate(f)) list.push(f); });
           walk(n.shadowRoot);
         });
       };
@@ -262,7 +297,7 @@
     const name = el.getAttribute('name') || '';
     return {
       kind: kind,
-      type: kind === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '',
+      type: kind === 'input' ? el.type : '',
       id: unstable(el.id) ? '' : el.id,
       name: unstable(name) ? '' : name,
       placeholder: norm(el.getAttribute('placeholder')),
@@ -296,18 +331,20 @@
     return kw || cands[0];
   }
 
-  // Which box should this scan go into?
-  //   how: 'saved'   - matched the saved fingerprint
+  // Which box should this scan go into? `fps` is the list of boxes saved for
+  // this site (may be empty).
+  //   how: 'saved'   - matched one of them (fpIndex says which)
   //        'guess'   - nothing saved; best guess
-  //        'missed'  - something was saved but isn't on this page; fallback guess
+  //        'missed'  - boxes were saved but none is on this page; fallback guess
   //        'none'    - no usable text box at all
-  function resolveField(doc, fp, lastFocused) {
+  function resolveField(doc, fps, lastFocused) {
+    const list = Array.isArray(fps) ? fps : (fps ? [fps] : []);
     const cands = collect(doc);
     if (!cands.length) return { el: null, how: 'none' };
-    if (fp) {
+    if (list.length) {
       const items = cands.map(function (el, i) { return { el: el, desc: describe(el, i) }; });
-      const m = bestMatch(fp, items);
-      if (m) return { el: m.item.el, how: 'saved', ratio: m.ratio };
+      const m = bestAcross(list, items);
+      if (m) return { el: m.item.el, how: 'saved', ratio: m.ratio, fpIndex: m.index };
       return { el: guess(cands, lastFocused), how: 'missed' };
     }
     return { el: guess(cands, lastFocused), how: 'guess' };
@@ -367,7 +404,7 @@
     const st = {
       global: false,      // scan assist is on in the kiosk settings
       siteOff: false,     // ...and not switched off for this site
-      fp: null,           // saved fingerprint for this site
+      fps: [],            // fingerprints of the boxes saved for this site
       lastFocused: null,
       current: null,      // box the running scan is filling
       lastScanEl: null,
@@ -376,6 +413,7 @@
       testEl: null,
       busy: false,
       nodes: [],          // our on-screen pieces (picker, toast)
+      bar: null,          // the picker's instruction bar
       toastNode: null,
       toastTimer: null,
       idleTimer: null
@@ -385,13 +423,16 @@
     function mk(tag, style, text) {
       const n = doc.createElement(tag);
       n.setAttribute('data-kiosk-scan-ui', '');
-      const base = 'all:initial;box-sizing:border-box;font:16px/1.35 system-ui,-apple-system,Segoe UI,sans-serif;color:#fff;';
+      // all:initial resets pointer-events to auto on every piece, so each piece
+      // ignores taps unless it says otherwise (buttons, the password box and the
+      // tap layer do): the overlay must not swallow taps meant for the page.
+      const base = 'all:initial;box-sizing:border-box;font:16px/1.35 system-ui,-apple-system,Segoe UI,sans-serif;color:#fff;pointer-events:none;';
       n.style.cssText = base + (style || '');
       if (text !== undefined) n.textContent = text;
       return n;
     }
     function button(label, bg, onTrusted) {
-      const b = mk('button', 'display:inline-block;padding:12px 20px;border-radius:10px;border:0;cursor:pointer;' +
+      const b = mk('button', 'display:inline-block;padding:12px 20px;border-radius:10px;border:0;cursor:pointer;pointer-events:auto;' +
         'background:' + bg + ';font-weight:600;', label);
       b.addEventListener('click', function (e) {
         e.preventDefault(); e.stopPropagation();
@@ -438,25 +479,36 @@
       if (st.idleTimer) win.clearTimeout(st.idleTimer);
       st.idleTimer = win.setTimeout(closeUi, UI_IDLE_MS);
     }
+    // The instruction bar. Its background lets taps through to the page (only
+    // its buttons catch them), so a box underneath it can still be picked; it
+    // can be moved to the bottom (and flips by itself when the mouse goes near).
+    function flipBar(bar) {
+      const toTop = bar.getAttribute('data-pos') === 'bottom';
+      bar.style.top = toTop ? '0' : 'auto';
+      bar.style.bottom = toTop ? 'auto' : '0';
+      bar.setAttribute('data-pos', toTop ? 'top' : 'bottom');
+    }
     function panel(title) {
       closeUi();
       armIdle();
       const bar = mk('div', 'position:fixed;top:0;left:0;right:0;z-index:2147483002;display:flex;flex-wrap:wrap;' +
         'gap:12px;align-items:center;justify-content:center;padding:14px 16px;background:rgba(22,60,38,.97);' +
-        'box-shadow:0 4px 18px rgba(0,0,0,.5);');
+        'box-shadow:0 4px 18px rgba(0,0,0,.5);pointer-events:none;');
+      bar.setAttribute('data-pos', 'top');
       bar.appendChild(mk('span', 'font-weight:700;', title));
       mount(bar);
+      st.bar = bar;
       return bar;
     }
 
     // -- the scan itself --
     function showRepick() {
-      toast('The box saved for scans was not found on this page. The scan went into another box and was not submitted.',
+      toast('No box saved for this site was found on this page. The scan went into another box and was not submitted.',
         [{ label: 'Pick the box again', bg: '#27ae60', run: startPick }], 20000);
     }
 
     function startScan(text) {
-      const res = st.testEl ? { el: st.testEl, how: 'test' } : resolveField(doc, st.fp, st.lastFocused);
+      const res = st.testEl ? { el: st.testEl, how: 'test' } : resolveField(doc, st.fps, st.lastFocused);
       if (!res.el) {
         toast('No text box on this page for the scan.', [], 4000);
         return;
@@ -475,7 +527,7 @@
     function appendScan(ch) {
       let el = st.current;
       if (!el || !usable(el)) {
-        const res = st.testEl ? { el: st.testEl } : resolveField(doc, st.fp, st.lastFocused);
+        const res = st.testEl ? { el: st.testEl } : resolveField(doc, st.fps, st.lastFocused);
         el = st.current = res.el;
       }
       if (el) putText(doc, el, ch, false);
@@ -566,7 +618,7 @@
         bar.appendChild(pad);
         show();
       } else {
-        const input = mk('input', 'padding:10px 12px;border-radius:8px;background:#fff;color:#000;min-width:12em;');
+        const input = mk('input', 'padding:10px 12px;border-radius:8px;background:#fff;color:#000;min-width:12em;pointer-events:auto;');
         input.type = 'password';
         input.autocomplete = 'off';
         input.addEventListener('keydown', function (e) {
@@ -580,19 +632,53 @@
       bar.appendChild(button('Cancel', '#7f8c8d', closeUi));
     }
 
+    // Why a tap did not land on a text box, in words for the person tapping.
+    function explain(stack) {
+      const frame = stack.filter(function (n) { return /^(IFRAME|FRAME|EMBED|OBJECT)$/.test(n.tagName); })[0];
+      if (frame) return 'That box is inside an embedded frame, which scanner assist cannot fill.';
+      const n = stack[0], tag = n.tagName.toLowerCase();
+      if (tag === 'input' || tag === 'textarea') {
+        if (n.disabled) return 'That box is disabled.';
+        if (n.readOnly) return 'That box is read-only.';
+        if (tag === 'input' && n.type === 'password') return 'Password boxes are never filled by a scan.';
+        if (tag === 'input' && TEXT_INPUT_TYPES.indexOf(n.type) < 0) return 'That is a "' + n.type + '" input, not a text box.';
+        if (!visible(n)) return 'That box is hidden.';
+      }
+      return 'That is a <' + tag + '>, not a text box - tap inside the box where you type.';
+    }
+
+    // The text box at a point: {el} or {el:null, reason}.
     function fieldAt(x, y) {
-      const stack = doc.elementsFromPoint(x, y);
+      const stack = doc.elementsFromPoint(x, y).filter(function (n) { return !inOurUi(n); });
+      if (!stack.length) return { el: null, reason: 'There is nothing there.' };
       for (let i = 0; i < stack.length; i++) {
         const n = stack[i];
-        if (inOurUi(n)) continue;
-        if (isCandidate(n)) return n;
-        if (n.tagName === 'LABEL' && n.control && isCandidate(n.control)) return n.control;
+        if (isCandidate(n)) return { el: n };
+        if (n.tagName === 'LABEL' && n.control && isCandidate(n.control)) return { el: n.control };
         if (n.shadowRoot && n.shadowRoot.elementFromPoint) {
           const inner = n.shadowRoot.elementFromPoint(x, y);
-          if (isCandidate(inner)) return inner;
+          if (isCandidate(inner)) return { el: inner };
         }
       }
-      return null;
+      // A wrapper on top of the box (or a box that ignores clicks itself): look
+      // inside the topmost thing tapped for a box under the finger.
+      const area = function (e) { const r = e.getBoundingClientRect(); return r.width * r.height; };
+      const inside = Array.prototype.filter.call(stack[0].querySelectorAll(FIELD_CANDIDATES), isCandidate)
+        .filter(function (c) {
+          const r = c.getBoundingClientRect();
+          return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+        })
+        .sort(function (p, q) { return area(p) - area(q); });
+      if (inside.length) return { el: inside[0] };
+      return { el: null, reason: explain(stack) };
+    }
+
+    // Saving the list of boxes for this site (the app checks the unlock code).
+    function saveBoxes(list, done) {
+      ipc.invoke('scanfield-save', { fingerprints: list }).then(function (r) {
+        if (r && r.ok) { st.fps = list; st.siteOff = false; closeUi(); toast(done, [], 4000); }
+        else toast((r && r.error) || 'Could not save', [], 5000);
+      }).catch(function () { toast('Could not save', [], 5000); });
     }
 
     function openPicker() {
@@ -606,31 +692,43 @@
         box.style.cssText += 'display:block;left:' + (r.left - 4) + 'px;top:' + (r.top - 4) + 'px;width:' +
           (r.width + 8) + 'px;height:' + (r.height + 8) + 'px;';
       };
-      const layer = mount(mk('div', 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483000;cursor:crosshair;'));
-      layer.addEventListener('pointermove', function (e) { place(fieldAt(e.clientX, e.clientY)); });
+      const layer = mount(mk('div', 'position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147483000;cursor:crosshair;pointer-events:auto;'));
+      layer.addEventListener('pointermove', function (e) {
+        place(fieldAt(e.clientX, e.clientY).el);
+        // The mouse is over the bar: move it out of the way.
+        const br = bar.getBoundingClientRect();
+        if (e.clientY >= br.top - 8 && e.clientY <= br.bottom + 8) flipBar(bar);
+      });
       layer.addEventListener('click', function (e) {
         e.preventDefault(); e.stopPropagation();
         if (!e.isTrusted) return;
         armIdle();
-        const el = fieldAt(e.clientX, e.clientY);
-        if (!el) {
-          toast('That is not a text box - tap the box itself.', [], 3000);
-          return;
-        }
-        chosen(el);
+        const r = fieldAt(e.clientX, e.clientY);
+        if (!r.el) { toast(r.reason, [], 6000); return; }
+        chosen(r.el);
       });
       bar.appendChild(button('Cancel', '#7f8c8d', closeUi));
-      if (st.fp) {
-        bar.appendChild(button('Forget the saved box', '#c0392b', function () {
+      bar.appendChild(button('\u21C5 Move bar', '#34495e', function () { flipBar(bar); }));
+
+      // Forgetting: this page's box (when the site has several), or all of them.
+      const here = st.fps.length > 1 ? resolveField(doc, st.fps, null) : null;
+      if (here && here.how === 'saved') {
+        bar.appendChild(button('Forget this page\'s box', '#c0392b', function () {
+          saveBoxes(st.fps.filter(function (_, i) { return i !== here.fpIndex; }), 'Forgotten. The other boxes for this site are kept.');
+        }));
+      }
+      if (st.fps.length) {
+        bar.appendChild(button(st.fps.length > 1 ? 'Forget all ' + st.fps.length + ' boxes for this site' : 'Forget the saved box', '#c0392b', function () {
           ipc.invoke('scanfield-forget').then(function (r) {
-            if (r && r.ok) { st.fp = null; st.siteOff = false; closeUi(); toast('Forgotten. Scans on this site use a guess again.', [], 4000); }
+            if (r && r.ok) { st.fps = []; st.siteOff = false; closeUi(); toast('Forgotten. Scans on this site use a guess again.', [], 4000); }
             else toast((r && r.error) || 'Could not forget it', [], 4000);
           });
         }));
       }
-      bar.appendChild(button('Turn scanning off for this site', '#8e44ad', function () {
-        ipc.invoke('scanfield-save', { off: true }).then(function (r) {
-          if (r && r.ok) { st.siteOff = true; closeUi(); toast('Scan assist is off for this site.', [], 4000); }
+      bar.appendChild(button(st.siteOff ? 'Turn scanning back on for this site' : 'Turn scanning off for this site', '#8e44ad', function () {
+        const off = !st.siteOff;
+        ipc.invoke('scanfield-save', { off: off }).then(function (r) {
+          if (r && r.ok) { st.siteOff = off; closeUi(); toast(off ? 'Scan assist is off for this site.' : 'Scan assist is on again for this site.', [], 4000); }
           else toast((r && r.error) || 'Could not save', [], 4000);
         });
       }));
@@ -644,14 +742,14 @@
       const r = el.getBoundingClientRect();
       box.style.cssText += 'left:' + (r.left - 4) + 'px;top:' + (r.top - 4) + 'px;width:' + (r.width + 8) + 'px;height:' + (r.height + 8) + 'px;';
       bar.appendChild(button('Save', '#27ae60', function () {
-        const fp = fingerprintOf(doc, el);
-        ipc.invoke('scanfield-save', { fingerprint: fp }).then(function (res) {
-          if (res && res.ok) { st.fp = fp; st.siteOff = false; closeUi(); toast('Saved. Scans on this site now go into that box.', [], 4000); }
-          else toast((res && res.error) || 'Could not save', [], 5000);
-        }).catch(function () { toast('Could not save', [], 5000); });
+        const list = addFingerprint(st.fps, fingerprintOf(doc, el));
+        saveBoxes(list, list.length > 1
+          ? 'Saved. This site has ' + list.length + ' boxes; each page uses the one that fits.'
+          : 'Saved. Scans on this site now go into that box.');
       }));
       bar.appendChild(button('Pick again', '#2980b9', function () { closeUi(); openPicker(); }));
       bar.appendChild(button('Cancel', '#7f8c8d', closeUi));
+      bar.appendChild(button('\u21C5 Move bar', '#34495e', function () { flipBar(bar); }));
     }
 
     function startPick() {
@@ -683,7 +781,7 @@
       if (!r) return;
       st.global = !!r.enabled;
       st.siteOff = !!r.siteOff;
-      st.fp = r.fingerprint || null;
+      st.fps = Array.isArray(r.fingerprints) ? r.fingerprints : [];
     }).catch(function () { /* stays off */ });
 
     const api = {
@@ -703,7 +801,8 @@
     isEnabled: function () { return !!(instance && instance.isEnabled()); },
     // exported for tests
     norm: norm, unstable: unstable, similarity: similarity, scoreFingerprint: scoreFingerprint,
-    bestMatch: bestMatch, createDetector: createDetector, resolveField: resolveField,
+    bestMatch: bestMatch, bestAcross: bestAcross, addFingerprint: addFingerprint,
+    createDetector: createDetector, resolveField: resolveField,
     fingerprintOf: fingerprintOf, collect: collect, GAP_MS: GAP_MS
   };
 });
