@@ -6,7 +6,6 @@ let scanField=null;
 try{scanField=require('./scan-field.js');}catch(e){console.error('[SCAN] scan-field.js not loaded:',e.message);}
 // Ctrl+Alt+Super+F in main.js asks the site on screen to open the box picker.
 ipcRenderer.on('scanfield-start-pick',()=>{if(scanField)scanField.startPick();});
-ipcRenderer.on('scanfield-toggle-site',()=>{if(scanField)scanField.toggleSite();});
 
 console.log('════════════════════════════════════════════════════════════');
 console.log('  Gestures:');

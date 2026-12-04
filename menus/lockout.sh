@@ -168,7 +168,7 @@ action_enable_protection() {
     echo
     echo "Session lockout time (minutes of inactivity)."
     echo "Enter 0 to only require a password after display wake or boot."
-    LOCKOUT_TIMEOUT=$(ask_integer "Lockout timeout in minutes" "30" 0 1440)
+    LOCKOUT_TIMEOUT=$(ask_integer "Lockout timeout in minutes" "10" 0 1440)
 
     echo
     if ask_yes_no "Lock automatically at a specific time each day?" "n"; then

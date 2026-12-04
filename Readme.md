@@ -325,7 +325,7 @@ A scanner is just a keyboard: it "types" the code and presses Enter. If no text 
 - **Nothing appears when you scan?** The scanner must be in keyboard (USB HID) mode, and a dongle scanner must be paired to its dongle. Check the kiosk sees it: `lsusb`, then `sudo libinput debug-events` while scanning - key events should appear.
 
 ### Password Protection & Lockout (all are optional)
-- **Session lockout** after configured inactivity
+- **Session lockout** after configured inactivity (default 10 minutes; any touch, key press or barcode scan counts as activity). Change it on the kiosk with `Ctrl+Alt+Super+O`, from the admin menu, or in the Web UI; 0 means never lock.
 - **Scheduled lockout** at specific time daily 
 - **Display wake lockout** - Require password after display schedule
 - **Boot password** option - Require password on system startup, with the unlock code or **its own separate code**
@@ -852,7 +852,7 @@ smb://WORKGROUP/COMPUTER/PrinterName
 - `Ctrl+K` - Toggle keyboard
 - `Ctrl+Alt+Super+W` - Network / WiFi screen (shows each adapter's IP address; asks for the unlock code)
 - `Ctrl+Alt+Super+F` - Choose the box a barcode scanner types into on this site ("Focus box"; asks for the unlock code)
-- `Ctrl+Alt+Super+O` - Switch scanner assist off (or back on) for the site on screen (asks for the unlock code)
+- `Ctrl+Alt+Super+O` - Screen lock timeout: how long with no touch, key or scan before the kiosk locks back to the PIN/password screen (1 min to 1 hour, or never; default 10 minutes; asks for the unlock code; needs password protection turned on)
 
 ---
 

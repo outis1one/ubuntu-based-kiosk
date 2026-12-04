@@ -831,17 +831,6 @@
 
     function startPick() { withCode(openPicker); }
 
-    // Ctrl+Alt+Super+O: switch scan assist off (or back on) for this site.
-    function toggleSite() {
-      withCode(function () {
-        const off = !st.siteOff;
-        ipc.invoke('scanfield-save', { off: off }).then(function (r) {
-          if (r && r.ok) { st.siteOff = off; closeUi(); toast(off ? 'Scan assist is off for this site.' : 'Scan assist is on again for this site.', [], 4000); }
-          else toast((r && r.error) || 'Could not save', [], 4000);
-        }).catch(function () { toast('Could not save', [], 4000); });
-      });
-    }
-
     // -- wire up --
     // On the window, not the document: its capture phase runs before any page
     // listener on the document, so the page sees as little of a scan as possible.
@@ -888,7 +877,6 @@
 
     const api = {
       startPick: startPick,
-      toggleSite: toggleSite,
       isEnabled: function () { return st.global; },
       // for tests
       _state: st
@@ -901,7 +889,6 @@
   return {
     init: function (opts) { instance = init(opts); return instance; },
     startPick: function () { if (instance) instance.startPick(); },
-    toggleSite: function () { if (instance) instance.toggleSite(); },
     isEnabled: function () { return !!(instance && instance.isEnabled()); },
     // exported for tests
     norm: norm, unstable: unstable, similarity: similarity, scoreFingerprint: scoreFingerprint,
