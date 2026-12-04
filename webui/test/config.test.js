@@ -86,6 +86,18 @@ check('enableHistoryButtons defaults off and round-trips', () => {
     assert.strictEqual(loadConfig().historyButtonsOpacity, 80);
 });
 
+check('enableScanAssist defaults on, can be turned off, and the shell menu\'s other keys survive', () => {
+    fs.rmSync(process.env.CONFIG_PATH, { force: true });
+    assert.strictEqual(loadConfig().enableScanAssist, true);
+    saveConfig({ enableScanAssist: false });
+    assert.strictEqual(JSON.parse(fs.readFileSync(process.env.CONFIG_PATH, 'utf8')).enableScanAssist, false);
+    assert.strictEqual(loadConfig().enableScanAssist, false);
+    saveConfig({ enableNavButton: false });
+    assert.strictEqual(loadConfig().enableScanAssist, false);   // not reset by an unrelated save
+    saveConfig({ enableScanAssist: true });
+    assert.strictEqual(loadConfig().enableScanAssist, true);
+});
+
 check('saveConfig tabs: new password gets hashed, never stored/returned as plaintext', () => {
     const result = saveConfig({
         tabs: [{ url: 'https://a.example.com', duration: 30, name: 'A', username: 'bob', password: 'hunter2' }],
