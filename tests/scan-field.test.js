@@ -168,7 +168,12 @@ const PAGES = {
   oddtype: `<form action="/add"><input id="q" type="textfield" name="q" placeholder="Scan"><button>Go</button></form>${CAPTURE}`,
   plaintext: `<div id="ce" contenteditable="plaintext-only" style="border:1px solid #888;min-height:40px;margin:20px;width:300px"></div>`,
   wrapper: `<div style="padding:30px;background:#eee;width:340px"><input id="q" name="q" style="pointer-events:none;width:300px;height:30px"></div>`,
-  frame: `<iframe src="about:blank" style="width:300px;height:100px;margin:20px"></iframe>`,
+  // A frame from another website (its page is served by the test's second route).
+  frame: `<iframe src="http://other.example.test/inner/page?secret=1" style="width:300px;height:100px;margin:20px"></iframe>`,
+  // A frame from the same site, holding the scan form.
+  sameframe: `<h1>Wrapper</h1><iframe id="f" style="width:500px;height:200px;margin:20px" srcdoc="${
+    ('<form action="/add"><label for="isbn">ISBN</label><input id="isbn" name="isbn" placeholder="Scan an ISBN"><button>Add</button></form>' + CAPTURE)
+      .replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></iframe>`,
   notboxes: `<input id="ro" readonly value="x" style="margin:10px;display:block"><input id="dis" disabled style="margin:10px;display:block">
     <input id="pw" type="password" style="margin:10px;display:block"><input id="cb" type="checkbox" style="margin:10px;display:block">
     <div id="plain" style="margin:10px;width:200px;height:30px;background:#ddd">just text</div>`
@@ -183,6 +188,7 @@ async function run() {
   async function open(pageKey, cfg) {
     const ctx = await browser.newContext({ viewport: { width: 900, height: 700 } });
     await ctx.route('http://example.test/**', r => r.fulfill({ contentType: 'text/html', body: PAGES[pageKey] }));
+    await ctx.route('http://other.example.test/**', r => r.fulfill({ contentType: 'text/html', body: '<input id="x" name="x">' }));
     const page = await ctx.newPage();
     await page.addInitScript(src);
     await page.addInitScript(SETUP);
@@ -507,11 +513,51 @@ async function run() {
     await p.close_();
   });
 
+  const inFrame = p => p.frameLocator('#f');
+  const frameSubmits = p => p.frames()[1].evaluate(() => window.__submits || []);
+
+  browserCheck('a scan fills a box inside a same-site frame and submits it', async () => {
+    const p = await open('sameframe');
+    await p.waitForFunction(() => document.querySelector('#f').contentDocument.getElementById('isbn'));
+    await scan(p, '9780306406157');
+    assert.strictEqual(await inFrame(p).locator('#isbn').inputValue(), '9780306406157');
+    assert.deepStrictEqual(await frameSubmits(p), ['9780306406157']);
+    await p.close_();
+  });
+
+  browserCheck('a box inside a same-site frame can be picked, tested and saved', async () => {
+    const p = await open('sameframe');
+    await p.waitForFunction(() => document.querySelector('#f').contentDocument.getElementById('isbn'));
+    await beginPick(p);
+    const b = await inFrame(p).locator('#isbn').boundingBox();
+    await p.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+    await p.getByText('Scan something now to test it').waitFor();
+    await scan(p, '9780140328721');
+    assert.strictEqual(await inFrame(p).locator('#isbn').inputValue(), '9780140328721');
+    assert.deepStrictEqual(await frameSubmits(p), []);     // testing never submits
+    await p.getByRole('button', { name: 'Save' }).click();
+    await p.getByText('Saved.').waitFor();
+    assert.strictEqual(await p.evaluate(() => window.__cfg.saved.fingerprints[0].id), 'isbn');
+    await p.close_();
+  });
+
+  browserCheck('with focus inside a same-site frame (but no box), a scan still reaches the box', async () => {
+    const p = await open('sameframe');
+    await p.waitForFunction(() => document.querySelector('#f').contentDocument.getElementById('isbn'));
+    await p.evaluate(() => { const d = document.querySelector('#f').contentDocument; d.body.tabIndex = -1; d.body.focus(); });
+    await scan(p, '9780306406157');
+    assert.strictEqual(await inFrame(p).locator('#isbn').inputValue(), '9780306406157');
+    await p.close_();
+  });
+
   browserCheck('tapping something that is not a box says WHAT it was', async () => {
     const f = await open('frame');
     await beginPick(f);
     await tap(f, 'iframe');
-    await f.getByText('embedded frame').waitFor();
+    await f.getByText('frame from another website').waitFor();
+    // It names the address (without the query) so it can be added as its own site.
+    await f.getByText('http://other.example.test/inner/page').waitFor();
+    assert.strictEqual(await f.getByText('secret=1').count(), 0);
     await f.close_();
     const n = await open('notboxes');
     await beginPick(n);

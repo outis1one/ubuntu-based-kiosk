@@ -197,10 +197,49 @@
   }
 
   // ---- page helpers ----------------------------------------------------------
+  // The page inside a frame, when it is from the same site (otherwise the
+  // browser keeps it out of reach and this is null).
+  function frameDoc(f) {
+    try { return (f && /^(IFRAME|FRAME)$/.test(f.tagName) && f.contentDocument) || null; } catch (e) { return null; }
+  }
+
+  // The page and the same-site frames inside it (frames within frames too).
+  function docsOf(doc, depth) {
+    let out = [doc];
+    if ((depth || 0) >= 3) return out;
+    Array.prototype.forEach.call(doc.querySelectorAll('iframe,frame'), function (f) {
+      const d = frameDoc(f);
+      if (d && d.documentElement) out = out.concat(docsOf(d, (depth || 0) + 1));
+    });
+    return out;
+  }
+
+  // The element that really has the keyboard, looking through shadow roots and
+  // same-site frames.
   function deepActive(doc) {
     let a = doc.activeElement;
-    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    for (let i = 0; a && i < 20; i++) {
+      if (a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+      else if (frameDoc(a) && frameDoc(a).activeElement) a = frameDoc(a).activeElement;
+      else break;
+    }
     return a;
+  }
+
+  // A box's rectangle in the top page's coordinates (frames add their offset).
+  function absRect(el) {
+    const r = el.getBoundingClientRect();
+    let left = r.left, top = r.top;
+    try {
+      let w = el.ownerDocument.defaultView;
+      for (let i = 0; w && w.frameElement && i < 5; i++) {
+        const f = w.frameElement, fr = f.getBoundingClientRect();
+        left += fr.left + f.clientLeft;
+        top += fr.top + f.clientTop;
+        w = f.ownerDocument.defaultView;
+      }
+    } catch (e) { /* cross-site: stay as is */ }
+    return { left: left, top: top, width: r.width, height: r.height };
   }
 
   function inOurUi(el) {
@@ -247,6 +286,12 @@
   // the page from the keyboard, so only its boxes count. Boxes in open shadow
   // roots are looked for only when the plain page has none.
   function collect(doc) {
+    let all = [];
+    docsOf(doc).forEach(function (d) { all = all.concat(collectOne(d)); });
+    return all;
+  }
+
+  function collectOne(doc) {
     let scope = doc;
     try { scope = doc.querySelector('dialog:modal') || doc; } catch (e) { scope = doc; }
     let list = Array.prototype.filter.call(scope.querySelectorAll(FIELD_CANDIDATES), isCandidate);
@@ -385,7 +430,7 @@
     if (replace) selectAll(el);
     const before = readValue(el);
     let ok = false;
-    try { ok = doc.execCommand('insertText', false, text); } catch (e) { ok = false; }
+    try { ok = el.ownerDocument.execCommand('insertText', false, text); } catch (e) { ok = false; }
     if (!ok || readValue(el) === before) setValue(el, replace ? text : before + text);
     return true;
   }
@@ -634,8 +679,16 @@
 
     // Why a tap did not land on a text box, in words for the person tapping.
     function explain(stack) {
-      const frame = stack.filter(function (n) { return /^(IFRAME|FRAME|EMBED|OBJECT)$/.test(n.tagName); })[0];
-      if (frame) return 'That box is inside an embedded frame, which scanner assist cannot fill.';
+      const frame = stack.filter(function (n) { return /^(IFRAME|FRAME|EMBED|OBJECT)$/.test(n.tagName) && !frameDoc(n); })[0];
+      if (frame) {
+        let where = '';
+        try { const u = new URL(frame.src || frame.data || ''); where = ' (' + u.origin + u.pathname + ')'; } catch (e) { /* no address */ }
+        if (/^(IFRAME|FRAME)$/.test(frame.tagName)) {
+          return 'That box is inside a frame from another website' + where + ', which the kiosk cannot reach. ' +
+            'Add that address as its own site in the kiosk settings and set the box there.';
+        }
+        return 'That is embedded content, which scanner assist cannot fill.';
+      }
       const n = stack[0], tag = n.tagName.toLowerCase();
       if (tag === 'input' || tag === 'textarea') {
         if (n.disabled) return 'That box is disabled.';
@@ -647,10 +700,16 @@
       return 'That is a <' + tag + '>, not a text box - tap inside the box where you type.';
     }
 
-    // The text box at a point: {el} or {el:null, reason}.
-    function fieldAt(x, y) {
-      const stack = doc.elementsFromPoint(x, y).filter(function (n) { return !inOurUi(n); });
+    // The text box at a point of page `d` (the top page, or a same-site frame
+    // inside it, with the point in that page's own coordinates).
+    function fieldIn(d, x, y, depth) {
+      const stack = d.elementsFromPoint(x, y).filter(function (n) { return !inOurUi(n); });
       if (!stack.length) return { el: null, reason: 'There is nothing there.' };
+      const fd = frameDoc(stack[0]);
+      if (fd && depth < 3) {
+        const fr = stack[0].getBoundingClientRect();
+        return fieldIn(fd, x - fr.left - stack[0].clientLeft, y - fr.top - stack[0].clientTop, depth + 1);
+      }
       for (let i = 0; i < stack.length; i++) {
         const n = stack[i];
         if (isCandidate(n)) return { el: n };
@@ -673,6 +732,8 @@
       return { el: null, reason: explain(stack) };
     }
 
+    function fieldAt(x, y) { return fieldIn(doc, x, y, 0); }
+
     // Saving the list of boxes for this site (the app checks the unlock code).
     function saveBoxes(list, done) {
       ipc.invoke('scanfield-save', { fingerprints: list }).then(function (r) {
@@ -688,7 +749,7 @@
         'z-index:2147483001;display:none;box-shadow:0 0 0 9999px rgba(0,0,0,.25);'));
       const place = function (el) {
         if (!el) { box.style.display = 'none'; return; }
-        const r = el.getBoundingClientRect();
+        const r = absRect(el);
         box.style.cssText += 'display:block;left:' + (r.left - 4) + 'px;top:' + (r.top - 4) + 'px;width:' +
           (r.width + 8) + 'px;height:' + (r.height + 8) + 'px;';
       };
@@ -739,7 +800,7 @@
       st.pickerOpen = true;
       st.testEl = el;
       const box = mount(mk('div', 'position:fixed;pointer-events:none;border:4px solid #2ecc71;border-radius:6px;z-index:2147483001;'));
-      const r = el.getBoundingClientRect();
+      const r = absRect(el);
       box.style.cssText += 'left:' + (r.left - 4) + 'px;top:' + (r.top - 4) + 'px;width:' + (r.width + 8) + 'px;height:' + (r.height + 8) + 'px;';
       bar.appendChild(button('Save', '#27ae60', function () {
         const list = addFingerprint(st.fps, fingerprintOf(doc, el));
@@ -771,11 +832,33 @@
     // -- wire up --
     // On the window, not the document: its capture phase runs before any page
     // listener on the document, so the page sees as little of a scan as possible.
-    win.addEventListener('keydown', onKey, true);
-    doc.addEventListener('focusin', function () {
-      const a = deepActive(doc);
-      if (isCandidate(a)) st.lastFocused = a;
-    }, true);
+    // Same-site frames get the same listeners (a key typed in a frame is
+    // delivered to the frame's own window, not the top page's).
+    const watched = new WeakSet();
+    function watch(d) {
+      if (watched.has(d)) return;
+      watched.add(d);
+      const w = d.defaultView;
+      if (!w) return;
+      w.addEventListener('keydown', onKey, true);
+      d.addEventListener('focusin', function () {
+        const a = deepActive(doc);
+        if (isCandidate(a)) st.lastFocused = a;
+      }, true);
+      d.addEventListener('load', watchAll, true);   // a frame finished loading
+    }
+    function watchAll() {
+      docsOf(doc).forEach(watch);
+    }
+    let watchTimer = null;
+    function watchSoon() {
+      if (watchTimer) return;
+      watchTimer = win.setTimeout(function () { watchTimer = null; watchAll(); }, 200);
+    }
+    watchAll();
+    try {
+      new win.MutationObserver(watchSoon).observe(doc.documentElement, { childList: true, subtree: true });
+    } catch (e) { /* no observer: load events still cover frames */ }
 
     ipc.invoke('scanfield-get').then(function (r) {
       if (!r) return;
