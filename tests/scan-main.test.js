@@ -53,7 +53,7 @@ const reset = () => { try { fs.unlinkSync(FIELDS); } catch (e) { /* none */ } };
 
 const FP = { kind: 'input', type: 'text', id: 'isbn', name: 'isbn', label: 'isbn', placeholder: 'scan an isbn', formAction: '/add', index: 1 };
 const FP2 = { kind: 'input', type: 'text', id: 'card', name: 'card', label: 'card', placeholder: 'scan a card', formAction: '/lend', index: 0 };
-const EMPTY = { enabled: true, siteOff: false, fingerprints: [] };
+const EMPTY = { enabled: true, siteOff: false, fingerprints: [], pickerMinutes: 10 };
 
 let pass = 0, fail = 0;
 const tests = [];
@@ -151,6 +151,16 @@ check('emptying the list (not off) removes the site from the file', async () => 
   assert.deepStrictEqual(await call('scanfield-get', books), EMPTY);
 });
 
+check('the picker idle time comes from config.json (default 10, kept within 1-120)', async () => {
+  const set = v => fs.writeFileSync(path.join(T, 'config.json'), JSON.stringify(v === undefined ? {} : { scanPickerMinutes: v }));
+  const mins = async () => (await call('scanfield-get', books)).pickerMinutes;
+  set(25); assert.strictEqual(await mins(), 25);
+  set(0); assert.strictEqual(await mins(), 10);
+  set('abc'); assert.strictEqual(await mins(), 10);
+  set(9999); assert.strictEqual(await mins(), 120);
+  set(); assert.strictEqual(await mins(), 10);
+});
+
 check('a file from the one-box version is read as a list of one', async () => {
   fs.writeFileSync(FIELDS, JSON.stringify({ version: 1, sites: {
     'books.example.test': { fingerprint: FP, savedAt: 1 },
@@ -159,7 +169,7 @@ check('a file from the one-box version is read as a list of one', async () => {
   const got = await call('scanfield-get', books);
   assert.deepStrictEqual(got.fingerprints.map(f => f.id), ['isbn']);
   assert.strictEqual(got.siteOff, false);
-  assert.deepStrictEqual(await call('scanfield-get', other), { enabled: true, siteOff: true, fingerprints: [] });
+  assert.deepStrictEqual(await call('scanfield-get', other), { enabled: true, siteOff: true, fingerprints: [], pickerMinutes: 10 });
   // adding a second box upgrades the record
   assert.strictEqual((await call('scanfield-save', books, { fingerprints: [FP, FP2] })).ok, true);
   const rec = JSON.parse(fs.readFileSync(FIELDS, 'utf8')).sites['books.example.test'];

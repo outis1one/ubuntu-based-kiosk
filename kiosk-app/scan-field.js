@@ -48,7 +48,7 @@
   const MATCH_MARGIN = 0.1;   // by this much
   const BLOCK_ENTER_MS = 1500;
   const MAX_BOXES = 8;        // saved boxes per site
-  const UI_IDLE_MS = 120000;  // the picker closes itself after 2 idle minutes
+  const UI_IDLE_MS = 600000;  // default: the picker closes itself after 10 idle minutes
 
   const WEIGHTS = {
     id: 30, name: 25, label: 20, aria: 15, placeholder: 15,
@@ -461,7 +461,8 @@
       bar: null,          // the picker's instruction bar
       toastNode: null,
       toastTimer: null,
-      idleTimer: null
+      idleTimer: null,
+      idleMs: UI_IDLE_MS  // the app can change this (config "scanPickerMinutes")
     };
 
     // -- small DOM kit for our own overlays --
@@ -522,7 +523,7 @@
     }
     function armIdle() {
       if (st.idleTimer) win.clearTimeout(st.idleTimer);
-      st.idleTimer = win.setTimeout(closeUi, UI_IDLE_MS);
+      st.idleTimer = win.setTimeout(closeUi, st.idleMs);
     }
     // The instruction bar. Its background lets taps through to the page (only
     // its buttons catch them), so a box underneath it can still be picked; it
@@ -597,6 +598,7 @@
     }
 
     function onKey(e) {
+      if (st.idleTimer && e.isTrusted) armIdle();   // typing inside a frame counts too
       if (!st.global || (st.siteOff && !st.testEl) || !e.isTrusted || typeof e.key !== 'string') return;
       // Testing a box in the picker: a scan must never submit anything.
       if (st.testEl && e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); return; }
@@ -852,6 +854,11 @@
       if (watchTimer) return;
       watchTimer = win.setTimeout(function () { watchTimer = null; watchAll(); }, 200);
     }
+    // Typing or tapping while the picker is open counts as activity, so it only
+    // closes after a real idle spell (same idea as the kiosk's own idle timer).
+    ['keydown', 'pointerdown', 'pointermove'].forEach(function (t) {
+      doc.addEventListener(t, function (e) { if (e.isTrusted && st.idleTimer) armIdle(); }, true);
+    });
     watchAll();
     try {
       new win.MutationObserver(watchSoon).observe(doc.documentElement, { childList: true, subtree: true });
@@ -862,6 +869,7 @@
       st.global = !!r.enabled;
       st.siteOff = !!r.siteOff;
       st.fps = Array.isArray(r.fingerprints) ? r.fingerprints : [];
+      if (r.pickerMinutes >= 1 && r.pickerMinutes <= 120) st.idleMs = r.pickerMinutes * 60000;
     }).catch(function () { /* stays off */ });
 
     const api = {

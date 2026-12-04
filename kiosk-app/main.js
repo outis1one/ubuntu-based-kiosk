@@ -1501,7 +1501,7 @@ ipcMain.handle('wifi-request',async(event,req)=>{
 
 // Scanner assist (see scan-field.js): a barcode scanner types like a keyboard,
 // so when no text box has focus the page-side module finds one and focuses it.
-// Which box to use is picked on screen (Ctrl+Alt+Super+S, or "Set scan field"
+// Which box to use is picked on screen (Ctrl+Alt+Super+T, or "Set scan field"
 // in the navigation menu) and saved here per site address, in
 // scan-fields.json next to config.json: {"sites":{"<host>":{"fingerprints":
 // [{...}, ...],"off":false}}} - a site can have several saved boxes (say one
@@ -1565,6 +1565,16 @@ function scanAssistOn(){
   }
 }
 
+// How long the box picker may sit with no keys or taps before it closes
+// itself: config.json "scanPickerMinutes", default 10, kept within 1-120.
+function scanPickerMinutes(){
+  try{
+    const m=Number(JSON.parse(fs.readFileSync(CONFIG_FILE,'utf8')).scanPickerMinutes);
+    if(Number.isFinite(m)&&m>=1)return Math.min(120,Math.round(m));
+  }catch(e){/* default */}
+  return 10;
+}
+
 // A site's saved record as {fingerprints:[...], off:bool}, whichever layout
 // the file was written in.
 function scanRecord(rec){
@@ -1590,7 +1600,7 @@ ipcMain.handle('scanfield-get',(event)=>{
   if(!isSiteView(event.sender))return{enabled:false};
   const host=scanHostOf(event.sender);
   const rec=scanRecord(host?readScanFields().sites[host]:null);
-  return{enabled:scanAssistOn(),siteOff:rec.off,fingerprints:rec.fingerprints};
+  return{enabled:scanAssistOn(),siteOff:rec.off,fingerprints:rec.fingerprints,pickerMinutes:scanPickerMinutes()};
 });
 
 ipcMain.handle('scanfield-auth',(event,req)=>{
@@ -1656,7 +1666,7 @@ ipcMain.handle('scanfield-forget',(event)=>{
   }
 });
 
-// Ctrl+Alt+Super+S: open the box picker on the site that's on screen.
+// Ctrl+Alt+Super+T: open the box picker on the site that's on screen.
 function startScanFieldPick(){
   if(historyBlocked())return;
   const view=showingHidden?hiddenViews[currentHiddenIndex]:views[currentIndex];
@@ -2130,8 +2140,8 @@ async function createWindow(){
   }
   // Scanner assist: choose the box a barcode scanner types into (PIN-gated).
   // (Always registered: when scanner assist is off the page just says so.)
-  if(!globalShortcut.register('Control+Alt+Super+S',startScanFieldPick)){
-    console.error('[SCAN] Could not register Ctrl+Alt+Super+S');
+  if(!globalShortcut.register('Control+Alt+Super+T',startScanFieldPick)){
+    console.error('[SCAN] Could not register Ctrl+Alt+Super+T');
   }
   globalShortcut.register('Control+K',()=>{
     if(htmlKeyboardWindow&&!htmlKeyboardWindow.isDestroyed()){
