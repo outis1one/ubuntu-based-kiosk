@@ -634,14 +634,14 @@
     }
 
     // -- picking the box on screen --
-    function openCode(info) {
-      const bar = panel(info.codeType === 'pin' ? 'Enter the PIN to set the scan box' : 'Enter the password to set the scan box');
+    function openCode(info, next) {
+      const bar = panel(info.codeType === 'pin' ? 'Enter the PIN to change scan assist' : 'Enter the password to change scan assist');
       const msg = mk('span', 'color:#ffd2d2;', info.error || '');
       let digits = '';
       const submit = function (code) {
         armIdle();
         ipc.invoke('scanfield-auth', { code: code }).then(function (r) {
-          if (r && r.ok) { closeUi(); openPicker(); return; }
+          if (r && r.ok) { closeUi(); next(); return; }
           digits = '';
           show();
           msg.textContent = (r && r.error) || 'Not allowed';
@@ -812,7 +812,8 @@
       bar.appendChild(button('\u21C5 Move bar', '#34495e', function () { flipBar(bar); }));
     }
 
-    function startPick() {
+    // Run `next` once the unlock code (if one is set) has been accepted.
+    function withCode(next) {
       if (st.busy || st.pickerOpen) return;
       if (!st.global) {
         toast('Scan assist is turned off in the kiosk settings (Display & Interaction).', [], 5000);
@@ -820,12 +821,25 @@
       }
       st.busy = true;
       ipc.invoke('scanfield-auth', {}).then(function (a) {
-        if (a && a.ok) openPicker();
-        else if (a && a.needsCode) openCode(a);
+        if (a && a.ok) next();
+        else if (a && a.needsCode) openCode(a, next);
         else toast((a && a.error) || 'Not allowed', [], 4000);
       }).catch(function () {
-        toast('Could not start the box picker', [], 4000);
+        toast('Could not start scan assist settings', [], 4000);
       }).then(function () { st.busy = false; });
+    }
+
+    function startPick() { withCode(openPicker); }
+
+    // Ctrl+Alt+Super+O: switch scan assist off (or back on) for this site.
+    function toggleSite() {
+      withCode(function () {
+        const off = !st.siteOff;
+        ipc.invoke('scanfield-save', { off: off }).then(function (r) {
+          if (r && r.ok) { st.siteOff = off; closeUi(); toast(off ? 'Scan assist is off for this site.' : 'Scan assist is on again for this site.', [], 4000); }
+          else toast((r && r.error) || 'Could not save', [], 4000);
+        }).catch(function () { toast('Could not save', [], 4000); });
+      });
     }
 
     // -- wire up --
@@ -874,6 +888,7 @@
 
     const api = {
       startPick: startPick,
+      toggleSite: toggleSite,
       isEnabled: function () { return st.global; },
       // for tests
       _state: st
@@ -886,6 +901,7 @@
   return {
     init: function (opts) { instance = init(opts); return instance; },
     startPick: function () { if (instance) instance.startPick(); },
+    toggleSite: function () { if (instance) instance.toggleSite(); },
     isEnabled: function () { return !!(instance && instance.isEnabled()); },
     // exported for tests
     norm: norm, unstable: unstable, similarity: similarity, scoreFingerprint: scoreFingerprint,

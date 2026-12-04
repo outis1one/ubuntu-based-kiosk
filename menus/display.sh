@@ -172,7 +172,7 @@ action_set_history_opacity() {
 # goes nowhere unless a text box has focus. With this on, a burst of fast
 # keystrokes (never a person typing) focuses the right box on the site and
 # types the code into it. Which box is chosen on the kiosk itself:
-# Ctrl+Alt+Super+T, or "Set scanner box for this site" in the navigation menu
+# Ctrl+Alt+Super+F, or "Set scanner box for this site" in the navigation menu
 # (asks for the unlock code). Saved per site in scan-fields.json.
 action_toggle_scan_assist() {
     if [[ "$ENABLE_SCAN_ASSIST" == "true" ]]; then
@@ -181,7 +181,7 @@ action_toggle_scan_assist() {
     else
         ENABLE_SCAN_ASSIST="true"
         log_success "Barcode-scanner assist enabled"
-        log_info "Choose the box a scan types into on the kiosk: Ctrl+Alt+Super+T, or the navigation menu."
+        log_info "Choose the box a scan types into on the kiosk: Ctrl+Alt+Super+F, or the navigation menu."
     fi
     save_config
 }

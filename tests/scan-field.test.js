@@ -472,6 +472,21 @@ async function run() {
     await p.close_();
   });
 
+  browserCheck('the off shortcut switches this site off and on, after the code', async () => {
+    const p = await open('books', { pin: '4321' });
+    await p.evaluate(() => KioskScanField.toggleSite());
+    await p.getByText('Enter the PIN to change scan assist').waitFor();
+    for (const k of '4321') await p.getByRole('button', { name: k, exact: true }).click();
+    await p.getByRole('button', { name: 'OK', exact: true }).click();
+    await p.getByText('Scan assist is off for this site.').waitFor();
+    assert.strictEqual(await p.evaluate(() => window.__cfg.saved.off), true);
+    await scan(p, '9780306406157');
+    assert.strictEqual(await val(p, '#isbn'), '');          // off: the scan is left alone
+    await p.evaluate(() => KioskScanField.toggleSite());     // still unlocked for a while
+    await p.getByText('Scan assist is on again for this site.').waitFor();
+    await p.close_();
+  });
+
   browserCheck('turned off for a site: the picker offers to turn it back on', async () => {
     const p = await open('books', { siteOff: true });
     await beginPick(p);

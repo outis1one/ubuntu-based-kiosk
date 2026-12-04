@@ -1501,7 +1501,7 @@ ipcMain.handle('wifi-request',async(event,req)=>{
 
 // Scanner assist (see scan-field.js): a barcode scanner types like a keyboard,
 // so when no text box has focus the page-side module finds one and focuses it.
-// Which box to use is picked on screen (Ctrl+Alt+Super+T, or "Set scan field"
+// Which box to use is picked on screen (Ctrl+Alt+Super+F, or "Set scan field"
 // in the navigation menu) and saved here per site address, in
 // scan-fields.json next to config.json: {"sites":{"<host>":{"fingerprints":
 // [{...}, ...],"off":false}}} - a site can have several saved boxes (say one
@@ -1666,12 +1666,15 @@ ipcMain.handle('scanfield-forget',(event)=>{
   }
 });
 
-// Ctrl+Alt+Super+T: open the box picker on the site that's on screen.
-function startScanFieldPick(){
+// Ctrl+Alt+Super+F: open the box picker on the site that's on screen.
+// Ctrl+Alt+Super+O: switch scan assist off/on for that site.
+function sendToScanSite(channel){
   if(historyBlocked())return;
   const view=showingHidden?hiddenViews[currentHiddenIndex]:views[currentIndex];
-  if(view&&view.webContents&&!view.webContents.isDestroyed())view.webContents.send('scanfield-start-pick');
+  if(view&&view.webContents&&!view.webContents.isDestroyed())view.webContents.send(channel);
 }
+function startScanFieldPick(){sendToScanSite('scanfield-start-pick');}
+function toggleScanFieldSite(){sendToScanSite('scanfield-toggle-site');}
 
 function forceReturnToTabs(){
   closeWifiWindow();
@@ -2140,8 +2143,11 @@ async function createWindow(){
   }
   // Scanner assist: choose the box a barcode scanner types into (PIN-gated).
   // (Always registered: when scanner assist is off the page just says so.)
-  if(!globalShortcut.register('Control+Alt+Super+T',startScanFieldPick)){
-    console.error('[SCAN] Could not register Ctrl+Alt+Super+T');
+  if(!globalShortcut.register('Control+Alt+Super+F',startScanFieldPick)){
+    console.error('[SCAN] Could not register Ctrl+Alt+Super+F');
+  }
+  if(!globalShortcut.register('Control+Alt+Super+O',toggleScanFieldSite)){
+    console.error('[SCAN] Could not register Ctrl+Alt+Super+O');
   }
   globalShortcut.register('Control+K',()=>{
     if(htmlKeyboardWindow&&!htmlKeyboardWindow.isDestroyed()){
