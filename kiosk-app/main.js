@@ -1565,6 +1565,16 @@ function scanAssistOn(){
   }
 }
 
+// How long the box picker may sit with no keys or taps before it closes
+// itself: config.json "scanPickerMinutes", default 10, kept within 1-120.
+function scanPickerMinutes(){
+  try{
+    const m=Number(JSON.parse(fs.readFileSync(CONFIG_FILE,'utf8')).scanPickerMinutes);
+    if(Number.isFinite(m)&&m>=1)return Math.min(120,Math.round(m));
+  }catch(e){/* default */}
+  return 10;
+}
+
 // A site's saved record as {fingerprints:[...], off:bool}, whichever layout
 // the file was written in.
 function scanRecord(rec){
@@ -1590,7 +1600,7 @@ ipcMain.handle('scanfield-get',(event)=>{
   if(!isSiteView(event.sender))return{enabled:false};
   const host=scanHostOf(event.sender);
   const rec=scanRecord(host?readScanFields().sites[host]:null);
-  return{enabled:scanAssistOn(),siteOff:rec.off,fingerprints:rec.fingerprints};
+  return{enabled:scanAssistOn(),siteOff:rec.off,fingerprints:rec.fingerprints,pickerMinutes:scanPickerMinutes()};
 });
 
 ipcMain.handle('scanfield-auth',(event,req)=>{
