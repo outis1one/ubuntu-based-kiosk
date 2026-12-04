@@ -61,6 +61,7 @@ let enablePauseButton=true;
 let enableKeyboardButton=true;
 let enableNavButton=true;
 let enableHistoryButtons=false;
+let enableScanAssist=true;
 let historyButtonsOpacity=50;
 let enablePasswordProtection=false;
 let lockoutPassword="";
@@ -105,6 +106,7 @@ function loadConfig(){
     enableKeyboardButton=(config.enableKeyboardButton!==false);
     enableNavButton=(config.enableNavButton!==false);
     enableHistoryButtons=(config.enableHistoryButtons===true);
+    enableScanAssist=(config.enableScanAssist!==false);
     {
       const pct=Number(config.historyButtonsOpacity);
       historyButtonsOpacity=(Number.isInteger(pct)&&pct>=10&&pct<=100)?pct:50;
@@ -130,6 +132,7 @@ function loadConfig(){
     console.log('[CONFIG] Pause button:',enablePauseButton);
     console.log('[CONFIG] Keyboard button:',enableKeyboardButton);
     console.log('[CONFIG] Back/forward buttons:',enableHistoryButtons,'opacity',historyButtonsOpacity+'%');
+    console.log('[CONFIG] Scanner assist:',enableScanAssist);
     console.log('[CONFIG] Password protection:',enablePasswordProtection);
     console.log('[CONFIG] Lockout timeout:',lockoutTimeout/60000,'minutes');
     if(lockoutAtTime)console.log('[CONFIG] Lock at time:',lockoutAtTime);
@@ -1496,6 +1499,131 @@ ipcMain.handle('wifi-request',async(event,req)=>{
   return{ok:false,error:'Unknown request'};
 });
 
+// Scanner assist (see scan-field.js): a barcode scanner types like a keyboard,
+// so when no text box has focus the page-side module finds one and focuses it.
+// Which box to use is picked on screen (Ctrl+Alt+Super+S, or "Set scan field"
+// in the navigation menu) and saved here per site address, in
+// scan-fields.json next to config.json: {"sites":{"<host>":{"fingerprint":
+// {...}} or {"off":true}}}. Kept apart from config.json because the admin
+// menus rewrite that file. Changing it is gated by the same code as the WiFi
+// screen (wifiGate), with the same wrong-code slowdown; once the code is
+// right the picker stays unlocked for 3 minutes.
+const SCAN_FIELDS_FILE=path.join(__dirname,'scan-fields.json');
+const SCAN_AUTH_MS=3*60000;
+const SCAN_MAX_SITES=200;
+const SCAN_FP_STRINGS=['type','id','name','placeholder','aria','label','autocomplete','formAction','heading'];
+const scanAuthUntil=new Map(); // webContents id -> time the unlock lapses
+
+// Only the kiosk's own site views may use these (not the lock screen, PIN
+// pad, WiFi screen or on-screen keyboard windows).
+function isSiteView(wc){
+  return[...views,...hiddenViews].some(v=>v.webContents===wc);
+}
+
+function scanHostOf(wc){
+  try{return new URL(wc.getURL()).host;}catch(e){return'';}
+}
+
+function readScanFields(){
+  try{
+    const d=JSON.parse(fs.readFileSync(SCAN_FIELDS_FILE,'utf8'));
+    if(d&&typeof d==='object'&&d.sites&&typeof d.sites==='object'&&!Array.isArray(d.sites))return d;
+  }catch(e){}
+  return{version:1,sites:{}};
+}
+
+function writeScanFields(data){
+  const tmp=SCAN_FIELDS_FILE+'.tmp';
+  fs.writeFileSync(tmp,JSON.stringify(data,null,1)+'\n');
+  fs.renameSync(tmp,SCAN_FIELDS_FILE);
+}
+
+// What the page may store: a few short strings and one number - nothing else.
+function cleanFingerprint(fp){
+  if(!fp||typeof fp!=='object')return null;
+  if(!['input','textarea','editable'].includes(fp.kind))return null;
+  const out={v:1,kind:fp.kind};
+  for(const k of SCAN_FP_STRINGS){
+    if(typeof fp[k]==='string'&&fp[k])out[k]=fp[k].slice(0,120);
+  }
+  if(Number.isInteger(fp.index)&&fp.index>=0&&fp.index<10000)out.index=fp.index;
+  return out;
+}
+
+function scanUnlocked(event){
+  if(!isSiteView(event.sender)||isLockedOut)return false;
+  if(!wifiGate())return true;
+  return(scanAuthUntil.get(event.sender.id)||0)>Date.now();
+}
+
+ipcMain.handle('scanfield-get',(event)=>{
+  if(!isSiteView(event.sender))return{enabled:false};
+  const host=scanHostOf(event.sender);
+  const rec=host?readScanFields().sites[host]:null;
+  return{enabled:enableScanAssist,siteOff:!!(rec&&rec.off),fingerprint:(rec&&rec.fingerprint)||null};
+});
+
+ipcMain.handle('scanfield-auth',(event,req)=>{
+  if(!isSiteView(event.sender))return{ok:false,error:'Not allowed'};
+  if(isLockedOut)return{ok:false,error:'The screen is locked'};
+  const gate=wifiGate();
+  if(!gate)return{ok:true};
+  if((scanAuthUntil.get(event.sender.id)||0)>Date.now())return{ok:true};
+  if(!req||typeof req.code!=='string')return{ok:false,needsCode:true,codeType:gate.codeType};
+  const result=checkWifiCode(req.code);
+  if(result.ok){
+    scanAuthUntil.set(event.sender.id,Date.now()+SCAN_AUTH_MS);
+    return{ok:true};
+  }
+  return{ok:false,needsCode:true,codeType:gate.codeType,error:result.error,waitSeconds:result.waitSeconds||0};
+});
+
+ipcMain.handle('scanfield-save',(event,req)=>{
+  if(!scanUnlocked(event))return{ok:false,error:'Not allowed'};
+  const host=scanHostOf(event.sender);
+  if(!host)return{ok:false,error:'This page has no address to save it under'};
+  try{
+    const data=readScanFields();
+    if(!data.sites[host]&&Object.keys(data.sites).length>=SCAN_MAX_SITES)return{ok:false,error:'Too many sites saved'};
+    if(req&&req.off===true){
+      data.sites[host]={off:true,savedAt:Date.now()};
+    }else{
+      const fp=cleanFingerprint(req&&req.fingerprint);
+      if(!fp)return{ok:false,error:'That box could not be described'};
+      data.sites[host]={fingerprint:fp,savedAt:Date.now()};
+    }
+    writeScanFields(data);
+    console.log('[SCAN] Saved for',host,req&&req.off===true?'(off)':'');
+    return{ok:true};
+  }catch(e){
+    console.error('[SCAN] Save failed:',e.message);
+    return{ok:false,error:'Could not save: '+e.message};
+  }
+});
+
+ipcMain.handle('scanfield-forget',(event)=>{
+  if(!scanUnlocked(event))return{ok:false,error:'Not allowed'};
+  const host=scanHostOf(event.sender);
+  try{
+    const data=readScanFields();
+    if(host&&data.sites[host]){
+      delete data.sites[host];
+      writeScanFields(data);
+      console.log('[SCAN] Forgot',host);
+    }
+    return{ok:true};
+  }catch(e){
+    return{ok:false,error:'Could not save: '+e.message};
+  }
+});
+
+// Ctrl+Alt+Super+S: open the box picker on the site that's on screen.
+function startScanFieldPick(){
+  if(historyBlocked())return;
+  const view=showingHidden?hiddenViews[currentHiddenIndex]:views[currentIndex];
+  if(view&&view.webContents&&!view.webContents.isDestroyed())view.webContents.send('scanfield-start-pick');
+}
+
 function forceReturnToTabs(){
   closeWifiWindow();
   if(pinWindow&&!pinWindow.isDestroyed()){
@@ -1960,6 +2088,10 @@ async function createWindow(){
   // Fn isn't part of it: it never reaches the computer on most keyboards.
   if(!globalShortcut.register('Control+Alt+Super+W',showWifiWindow)){
     console.error('[WIFI] Could not register Ctrl+Alt+Super+W');
+  }
+  // Scanner assist: choose the box a barcode scanner types into (PIN-gated).
+  if(enableScanAssist&&!globalShortcut.register('Control+Alt+Super+S',startScanFieldPick)){
+    console.error('[SCAN] Could not register Ctrl+Alt+Super+S');
   }
   globalShortcut.register('Control+K',()=>{
     if(htmlKeyboardWindow&&!htmlKeyboardWindow.isDestroyed()){

@@ -21,6 +21,7 @@ display_status() {
     echo "Keyboard button:    $(onoff "$ENABLE_KEYBOARD_BUTTON")"
     echo "Navigation button:  $(onoff "$ENABLE_NAV_BUTTON")"
     echo "Back/home/fwd btns: $(onoff "$ENABLE_HISTORY_BUTTONS") (opacity ${HISTORY_BUTTONS_OPACITY}%)"
+    echo "Scanner assist:     $(onoff "$ENABLE_SCAN_ASSIST")"
 }
 
 display_menu_builder() {
@@ -32,6 +33,7 @@ display_menu_builder() {
         "Toggle navigation/help button (currently: $(onoff "$ENABLE_NAV_BUTTON"))"
         "Toggle on-screen back/home/forward buttons (currently: $(onoff "$ENABLE_HISTORY_BUTTONS"))"
         "Back/home/forward button opacity (currently: ${HISTORY_BUTTONS_OPACITY}%)"
+        "Toggle barcode-scanner assist (currently: $(onoff "$ENABLE_SCAN_ASSIST"))"
     )
     MENU_HANDLERS=(
         action_set_touch_mode
@@ -41,6 +43,7 @@ display_menu_builder() {
         action_toggle_nav_button
         action_toggle_history_buttons
         action_set_history_opacity
+        action_toggle_scan_assist
     )
 }
 
@@ -163,4 +166,23 @@ action_set_history_opacity() {
     if [[ "$ENABLE_HISTORY_BUTTONS" != "true" ]]; then
         log_info "The buttons are off - turn them on with the entry above."
     fi
+}
+
+# Barcode-scanner assist. A USB/2.4GHz scanner types like a keyboard, so a scan
+# goes nowhere unless a text box has focus. With this on, a burst of fast
+# keystrokes (never a person typing) focuses the right box on the site and
+# types the code into it. Which box is chosen on the kiosk itself:
+# Ctrl+Alt+Super+S, or "Set scanner box for this site" in the navigation menu
+# (asks for the unlock code). Saved per site in scan-fields.json.
+action_toggle_scan_assist() {
+    if [[ "$ENABLE_SCAN_ASSIST" == "true" ]]; then
+        ENABLE_SCAN_ASSIST="false"
+        log_warning "Barcode-scanner assist disabled"
+    else
+        ENABLE_SCAN_ASSIST="true"
+        log_success "Barcode-scanner assist enabled"
+        log_info "Choose the box a scan types into on the kiosk: Ctrl+Alt+Super+S, or the navigation menu."
+    fi
+    save_config
+    log_info "Restart the kiosk app (Power menu -> Reload App) to apply."
 }

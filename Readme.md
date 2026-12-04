@@ -311,6 +311,17 @@ The kiosk machine still needs a working internet connection (ethernet, or WiFi c
 - **Special characters** via shift keys
 - Works alongside physical keyboard
 
+### Barcode Scanners (USB / 2.4GHz dongle / Bluetooth)
+A scanner is just a keyboard: it "types" the code and presses Enter. If no text box has focus the code goes nowhere, so the kiosk helps:
+- **A scan is recognised by its speed** - three or more characters less than 50 ms apart (a person never types that fast; a held-down key doesn't count either). Nothing else is touched: if a text box already has focus, typing goes there as normal.
+- **The kiosk focuses the right box** and the rest of the scan, including its Enter, types into it like real typing, so the site submits as usual. The box is the one you chose for that site; if none is chosen, a guess (an `autofocus` box, the last box you touched, one that looks like a scan/barcode/ISBN/search box, else the first box).
+- **Choose the box on the kiosk** (no editing files): press `Ctrl+Alt+Super+S`, or open the navigation menu (key icon) and tap **Set scanner box for this site**. Enter the unlock code (the same one that guards the WiFi screen: the lock PIN/password, or the hidden-sites PIN when password protection is off), tap the box, **scan something to test it** (nothing is submitted during the test), then **Save**. The same screen can **forget** the saved box or **turn scanning off for this site** (for sites that already read the scanner themselves).
+- **It survives most site changes.** The saved box is not one fragile selector: it is a fingerprint of the box's id, name, label, placeholder, aria-label, form address, nearest heading and position, and each page's boxes are scored against it. A site can rename the id and name (or reword a label) and the box is still found. Ids that look generated (`:r1:`, long digit runs) are ignored.
+- **When a site changes too much** the scan still goes into the best guess, but **without pressing Enter** (so it can't submit the wrong box), and a **"Pick the box again"** prompt appears.
+- Saved per site address in `scan-fields.json` next to `config.json` (the Web UI and menus never rewrite it). Turn the whole feature off in Core Settings → Display & Interaction or the Web UI.
+- Limits: boxes inside iframes or drawn on a canvas can't be filled; password boxes are never used. If the scanner can also be set to press Tab/Esc/F-keys after a scan, set it to Enter only.
+- **Nothing appears when you scan?** The scanner must be in keyboard (USB HID) mode, and a dongle scanner must be paired to its dongle. Check the kiosk sees it: `lsusb`, then `sudo libinput debug-events` while scanning - key events should appear.
+
 ### Password Protection & Lockout (all are optional)
 - **Session lockout** after configured inactivity
 - **Scheduled lockout** at specific time daily 
@@ -837,6 +848,7 @@ smb://WORKGROUP/COMPUTER/PrinterName
 - `Escape` - Return to normal tabs (from hidden)
 - `Ctrl+Alt+Delete` or `Ctrl+Alt+P` - Power menu
 - `Ctrl+K` - Toggle keyboard
+- `Ctrl+Alt+Super+S` - Choose the box a barcode scanner types into on this site (asks for the unlock code)
 
 ---
 
@@ -1621,6 +1633,7 @@ full migration pass.
 **Current Version:** 2.18.0
 
 **Recent Updates (v2.18.0):**
+- **New: barcode-scanner assist.** A scan with no text box selected now goes into the site's scan box and submits. Pick the box on the kiosk (Ctrl+Alt+Super+S or the navigation menu, unlock-code gated, with a test scan); it's remembered per site as a fingerprint that survives most site changes, with a "pick the box again" prompt when it doesn't. See "Barcode Scanners". Toggle in Display & Interaction / the Web UI.
 - **All-in-one install ISO** (`iso/build-iso.sh`, or Actions → Build kiosk ISO): Ubuntu Server 26.04 plus the kiosk in one USB stick — the Ubuntu install, then `install.sh` automatically on first boot. Interactive, unattended, or fully automatic. See "All-in-One Install ISO" above.
 - **Offline installs** (`--offline`): the ISO carries every package (including CUPS printing and all printer drivers), Node.js 22, and prebuilt Electron/Web UI modules, so a kiosk installs with no internet. With internet it still installs current versions online. Addons → CUPS Printing (menu or Web UI) installs from the bundle by itself when offline.
 - **Local files as sites:** an absolute path (`/home/kiosk/docs/menu.pdf`) shows a local page, PDF or image; a folder (`/home/kiosk/photos/`) plays as a full-screen **image slideshow** that picks up added/removed images within a minute. Works in both the Sites menu and the Web UI.

@@ -41,6 +41,8 @@ const SCALAR_DEFAULTS = {
     enableKeyboardButton: true,
     enableNavButton: true,
     enableHistoryButtons: false,
+    // Barcode-scanner assist (kiosk-app/scan-field.js): on unless turned off.
+    enableScanAssist: true,
     historyButtonsOpacity: 50,
     enablePasswordProtection: false,
     lockoutTimeout: 0,

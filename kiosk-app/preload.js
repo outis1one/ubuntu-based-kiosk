@@ -1,5 +1,12 @@
 const {contextBridge,ipcRenderer}=require('electron');
 
+// Barcode-scanner assist (scan-field.js). Loaded defensively: if it can't be,
+// the kiosk carries on without it.
+let scanField=null;
+try{scanField=require('./scan-field.js');}catch(e){console.error('[SCAN] scan-field.js not loaded:',e.message);}
+// Ctrl+Alt+Super+S in main.js asks the site on screen to open the box picker.
+ipcRenderer.on('scanfield-start-pick',()=>{if(scanField)scanField.startPick();});
+
 console.log('════════════════════════════════════════════════════════════');
 console.log('  Gestures:');
 console.log('    3-finger DOWN: Toggle hidden tabs (PIN required)');
@@ -146,6 +153,9 @@ ipcRenderer.on('nav-button-enabled',(event,enabled)=>{
 
 window.addEventListener('DOMContentLoaded',()=>{
   document.addEventListener('contextmenu',e=>e.preventDefault());
+  if(scanField){
+    try{scanField.init({ipc:ipcRenderer});}catch(e){console.error('[SCAN] init failed:',e.message);}
+  }
 
   const SWIPE_THRESHOLD=120;
   const SWIPE_MAX_TIME=500;
@@ -456,6 +466,24 @@ window.addEventListener('DOMContentLoaded',()=>{
     sitesList.id='nav-sites-list';
     sitesList.style.cssText='display:flex;flex-direction:column;gap:10px;overflow-y:auto;padding-right:10px;';
     sitesCol.appendChild(sitesList);
+
+    // Barcode scanner: choose which box on this site a scan types into (asks
+    // for the unlock code first). Only offered while scanner assist is on.
+    if(scanField&&scanField.isEnabled()){
+      const scanBtn=document.createElement('div');
+      scanBtn.textContent='Set scanner box for this site…';
+      scanBtn.style.cssText=`
+        margin-top:14px;padding:12px 18px;background:rgba(39,174,96,0.85);color:white;
+        border-radius:10px;cursor:pointer;font-size:16px;text-align:center;user-select:none;
+      `;
+      scanBtn.addEventListener('click',(e)=>{
+        e.preventDefault();
+        e.stopPropagation();
+        hideNavMenu();
+        scanField.startPick();
+      });
+      sitesCol.appendChild(scanBtn);
+    }
 
     // Column 2: Gesture Cheat Sheet (fixed, no scroll)
     const cheatCol=document.createElement('div');
